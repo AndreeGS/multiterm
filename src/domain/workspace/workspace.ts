@@ -1,3 +1,4 @@
+import { PANE_COLORS, parsePaneColor, type PaneColor } from './colors.js';
 import {
   DEFAULT_LAYOUT,
   GRID_LAYOUTS,
@@ -20,6 +21,8 @@ export type LayoutSizes = Partial<Record<GridLayoutId, TrackSizes>>;
 export interface Workspace {
   readonly id: string;
   readonly name: string;
+  /** Pinta o grupo de abas e o nome dele na barra lateral. */
+  readonly color: PaneColor;
   readonly layout: LayoutId;
   /** Proporcoes ajustadas em cada grade. Ausente = tudo igual. */
   readonly layoutSizes: LayoutSizes;
@@ -31,6 +34,7 @@ export interface Workspace {
 export interface WorkspaceSummary {
   readonly id: string;
   readonly name: string;
+  readonly color: PaneColor;
 }
 
 /** Workspace de quem ainda nao tinha nenhum: tudo que ja existia cai nele. */
@@ -39,8 +43,19 @@ export const DEFAULT_WORKSPACE_NAME = 'Principal';
 export const MAX_WORKSPACE_NAME = 40;
 export const MAX_WORKSPACES = 20;
 
-export function createWorkspace(id: string, name: string): Workspace {
-  return { id, name: cleanWorkspaceName(name) || 'Workspace', layout: DEFAULT_LAYOUT, layoutSizes: {}, canvasView: null };
+/** Cor de um workspace que ainda nao escolheu a sua: a primeira que nenhum outro usa. */
+export function nextWorkspaceColor(used: readonly PaneColor[]): PaneColor {
+  return AUTO_COLORS.find((color) => !used.includes(color)) ?? AUTO_COLORS[used.length % AUTO_COLORS.length]!;
+}
+
+/** Vermelho e ambar por ultimo: na barra eles tambem querem dizer erro e "aguardando voce". */
+const AUTO_COLORS: readonly PaneColor[] = [
+  'blue', 'purple', 'teal', 'green',
+  ...PANE_COLORS.filter((color) => !['blue', 'purple', 'teal', 'green'].includes(color)),
+];
+
+export function createWorkspace(id: string, name: string, color: PaneColor = AUTO_COLORS[0]!): Workspace {
+  return { id, name: cleanWorkspaceName(name) || 'Workspace', color, layout: DEFAULT_LAYOUT, layoutSizes: {}, canvasView: null };
 }
 
 export function cleanWorkspaceName(name: string): string {
@@ -81,14 +96,15 @@ export function parseLayoutSizes(raw: unknown): LayoutSizes {
   return sizes;
 }
 
-/** `null` se faltar id; o resto cai no padrao. */
-export function parseWorkspace(raw: unknown): Workspace | null {
+/** `null` se faltar id; o resto cai no padrao. `used` = cores dos workspaces ja lidos. */
+export function parseWorkspace(raw: unknown, used: readonly PaneColor[] = []): Workspace | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const input = raw as Record<string, unknown>;
   if (typeof input.id !== 'string' || !input.id || input.id.length > 64) return null;
   return {
     id: input.id,
     name: (typeof input.name === 'string' && cleanWorkspaceName(input.name)) || 'Workspace',
+    color: parsePaneColor(input.color) ?? nextWorkspaceColor(used),
     layout: isLayout(input.layout) ? input.layout : DEFAULT_LAYOUT,
     layoutSizes: parseLayoutSizes(input.layoutSizes),
     canvasView: parseCanvasView(input.canvasView),
@@ -96,5 +112,5 @@ export function parseWorkspace(raw: unknown): Workspace | null {
 }
 
 export function summarize(workspace: Workspace): WorkspaceSummary {
-  return { id: workspace.id, name: workspace.name };
+  return { id: workspace.id, name: workspace.name, color: workspace.color };
 }

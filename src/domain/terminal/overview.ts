@@ -5,7 +5,7 @@ import type { TerminalSnapshot } from './types.js';
  *
  * 0. pedido de permissao em aberto (ou pedido explicito do processo);
  * 1. aguardando voce, do que espera ha mais tempo para o mais recente;
- * 2. Claude trabalhando;
+ * 2. Claude trabalhando (ele ou os subagentes dele);
  * 3. demais agentes;
  * 4. terminais comuns.
  *
@@ -14,7 +14,7 @@ import type { TerminalSnapshot } from './types.js';
 export function overviewRank(snapshot: TerminalSnapshot): number {
   if (snapshot.pendingPermission || snapshot.notice !== null) return 0;
   if (snapshot.needsAttention) return 1;
-  if (snapshot.agent?.phase === 'working') return 2;
+  if (snapshot.agent?.phase === 'working' || snapshot.agent?.phase === 'delegating') return 2;
   if (snapshot.agent) return 3;
   return 4;
 }

@@ -1,18 +1,14 @@
 import { app, BrowserWindow, Notification } from 'electron';
 import type { TerminalSnapshot } from '../domain/terminal/types.js';
 
-const STATUS_TEXT: Partial<Record<TerminalSnapshot['status'], string>> = {
-  idle: 'terminou de produzir output e esta aguardando voce',
-  exited: 'o processo encerrou',
-  error: 'o processo encerrou com erro',
-};
-
 /**
  * Traduz o sinal de atencao das sessoes em feedback do sistema operacional:
- * notificacao nativa, contador no icone e piscada na barra de tarefas.
+ * contador no icone, piscada na barra de tarefas e, para pedidos explicitos do
+ * processo (BEL / OSC 9/777/99), notificacao nativa.
  *
- * So notifica na *transicao* para "precisa de atencao" e apenas quando a janela
- * nao esta em foco — se voce ja esta olhando, o destaque no painel basta.
+ * Ficar ocioso ou encerrar so pisca a barra: notificar cada "terminou" virava
+ * ruido. So reage na *transicao* e apenas quando a janela nao esta em foco —
+ * se voce ja esta olhando, o destaque no painel basta.
  */
 export class AttentionNotifier {
   private readonly previous = new Map<string, boolean>();
@@ -48,11 +44,11 @@ export class AttentionNotifier {
     const window = this.getWindow();
     if (window?.isFocused()) return;
 
-    if (Notification.isSupported()) {
+    if (snapshot.notice !== null && Notification.isSupported()) {
       const notification = new Notification({
         title: snapshot.name,
-        body: snapshot.notice ?? STATUS_TEXT[snapshot.status] ?? 'precisa de atencao',
-        urgency: snapshot.status === 'error' || snapshot.notice ? 'critical' : 'normal',
+        body: snapshot.notice,
+        urgency: 'critical',
       });
       notification.on('click', () => {
         this.shown.delete(notification);

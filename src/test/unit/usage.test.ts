@@ -28,6 +28,12 @@ describe('precos', () => {
     const expected = rate.input + rate.output + rate.cacheWrite5m + rate.cacheWrite1h + rate.cacheRead;
     assert.ok(Math.abs(cost - expected) < 1e-9);
   });
+
+  it('Haiku 5.5 cobra mais quando o prompt, com o cache, passa de 100 mil tokens', () => {
+    const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+    near(estimateCost('claude-haiku-5-5', { ...zero, input: 100_000, output: 1000 }), 0.0105);
+    near(estimateCost('claude-haiku-5-5', { ...zero, input: 1, cacheRead: 100_000 }), 0.0050005);
+  });
 });
 
 describe('totais', () => {

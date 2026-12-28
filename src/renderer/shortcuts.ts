@@ -8,13 +8,16 @@ export type Shortcut =
   | { kind: 'new-terminal' }
   | { kind: 'new-note' }
   | { kind: 'new-task-list' }
+  | { kind: 'open-doc' }
   | { kind: 'close-pane' }
   | { kind: 'maximize-pane' }
+  | { kind: 'split-tab' }
   | { kind: 'settings' }
   | { kind: 'palette' }
   | { kind: 'next-attention' }
   | { kind: 'workspaces' }
   | { kind: 'agents-panel' }
+  | { kind: 'sidebar' }
   | { kind: 'help' }
   | { kind: 'rename-pane' }
   | { kind: 'focus-index'; index: number }
@@ -42,18 +45,24 @@ export function matchShortcut(event: KeyboardEvent, inTerminal: boolean): Shortc
   if (!shift && event.key === 'PageDown') return { kind: 'focus-step', delta: 1 };
   if (!shift && event.key === 'PageUp') return { kind: 'focus-step', delta: -1 };
 
+  // Ctrl+Tab / Ctrl+Shift+Tab: o mesmo, para quem vem de navegador.
+  if (event.key === 'Tab') return { kind: 'focus-step', delta: shift ? -1 : 1 };
+
   const key = event.code.startsWith('Key') ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
   if (shift) {
     switch (key) {
       case 't': return { kind: 'new-terminal' };
       case 'n': return { kind: 'new-note' };
       case 'l': return { kind: 'new-task-list' };
+      case 'e': return { kind: 'open-doc' };
       case 'w': return { kind: 'close-pane' };
       case 'm': return { kind: 'maximize-pane' };
+      case 'd': return { kind: 'split-tab' };
       case 'p': return { kind: 'palette' };
       case 'a': return { kind: 'next-attention' };
       case 'o': return { kind: 'workspaces' };
       case 'g': return { kind: 'agents-panel' };
+      case 'b': return { kind: 'sidebar' };
       default: return null;
     }
   }

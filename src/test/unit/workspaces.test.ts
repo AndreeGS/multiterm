@@ -42,7 +42,15 @@ describe('workspaces no config', () => {
   });
 
   it('parseWorkspace: layout invalido vira o padrao', () => {
-    assert.equal(parseWorkspace({ id: 'x', layout: 'zzz' })?.layout, '4');
+    assert.equal(parseWorkspace({ id: 'x', layout: 'zzz' })?.layout, '1');
+  });
+
+  it('config de antes das abas: as grades viram abas uma vez; area livre e escolhas novas ficam', () => {
+    const workspaces = [{ id: 'a', layout: '3' }, { id: 'b', layout: 'free' }];
+    const migrated = parseConfig({ workspaces });
+    assert.deepEqual(migrated.workspaces.map((w) => w.layout), ['1', 'free']);
+    assert.deepEqual(parseConfig({ workspaces, tabs: true }).workspaces.map((w) => w.layout), ['3', 'free']);
+    assert.equal(parseConfig(JSON.parse(JSON.stringify(migrated))).tabs, true);
     assert.equal(parseWorkspace({ name: 'x' }), null);
   });
 
@@ -108,5 +116,10 @@ describe('WorkspaceService', () => {
     notes.create('a');
     notes.removeWorkspace('a');
     assert.deepEqual(notes.list().map((n) => n.workspaceId), ['b']);
+  });
+
+  it('cada workspace sem cor ganha uma que os outros nao usam; a escolhida fica', () => {
+    const config = parseConfig({ workspaces: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B', color: 'red' }, { id: 'c', name: 'C', color: 'x' }] });
+    assert.deepEqual(config.workspaces.map((w) => w.color), ['blue', 'red', 'purple']);
   });
 });

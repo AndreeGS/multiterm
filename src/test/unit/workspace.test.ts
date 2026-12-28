@@ -146,6 +146,13 @@ describe('config', () => {
     assert.equal(config.recentCommands[0], 'cmd19');
   });
 
+  it('settings: barra lateral aberta por padrao, com os recolhidos validados', () => {
+    assert.equal(parseSettings({}).sidebar, true);
+    assert.equal(parseSettings({ sidebar: false }).sidebar, false);
+    assert.deepEqual(parseSettings({ collapsedWorkspaces: ['a', 1, '', null, 'x'.repeat(65), 'b'] }).collapsedWorkspaces, ['a', 'b']);
+    assert.deepEqual(parseSettings({ collapsedWorkspaces: 'a' }).collapsedWorkspaces, []);
+  });
+
   it('settings: valores fora da faixa sao limitados ou ignorados', () => {
     assert.deepEqual(parseSettings(null), defaultSettings());
     const settings = parseSettings({ theme: 'paper', fontSize: 99, uiScale: 3, showLinks: false });

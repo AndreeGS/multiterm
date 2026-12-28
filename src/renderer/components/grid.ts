@@ -5,10 +5,12 @@ import {
   gridTemplate,
   gutters,
   layoutFor,
+  TABS_LAYOUT,
   resizeTracks,
   type GridLayoutId,
   type TrackSizes,
 } from '../../domain/workspace/layout.js';
+import { splitOf, tabPages, type Split } from '../../domain/workspace/pane-tabs.js';
 import type { LayoutSizes } from '../../domain/workspace/config.js';
 import { drag, el, type Board, type Panel } from './panel.js';
 
@@ -28,6 +30,8 @@ export class TerminalGrid implements Board {
   private page = 0;
   private maximizedId: string | null = null;
   private panes: Panel[] = [];
+  /** Abas divididas (so valem no layout de abas). */
+  private splits: readonly Split[] = [];
   private gutterEls: HTMLElement[] = [];
   /** Layout para o qual os divisores atuais foram criados. */
   private gutterLayout: GridLayoutId | null = null;
@@ -50,17 +54,32 @@ export class TerminalGrid implements Board {
   }
 
   get pageCount(): number {
-    return Math.max(1, Math.ceil(this.panes.length / capacity(this.layout)));
+    return Math.max(1, this.pages().length);
   }
 
   /** Pagina em que o painel aparece; `-1` se nao esta na grade. */
   pageOf(id: string): number {
-    const index = this.panes.findIndex((pane) => pane.id === id);
-    return index < 0 ? -1 : Math.floor(index / capacity(this.layout));
+    return this.pages().findIndex((page) => page.some((pane) => pane.id === id));
   }
 
-  setPanes(panes: Panel[]): void {
+  /** Paineis de cada pagina: uma aba (ou duas, dividida) ou uma grade cheia. */
+  private pages(): Panel[][] {
+    if (this.layout === TABS_LAYOUT) {
+      const byId = new Map(this.panes.map((pane) => [pane.id, pane]));
+      return tabPages([...byId.keys()], this.splits).map((ids) => ids.map((id) => byId.get(id)!));
+    }
+    const size = capacity(this.layout);
+    return Array.from({ length: Math.ceil(this.panes.length / size) }, (_, page) =>
+      this.panes.slice(page * size, (page + 1) * size));
+  }
+
+  setPanes(panes: Panel[], splits: readonly Split[] = []): void {
+    const shown = this.visiblePanes()[0];
     this.panes = panes;
+    this.splits = splits;
+    // Nas abas, abrir, fechar ou arrastar outra aba nao troca a que esta na tela.
+    const page = shown && this.layout === TABS_LAYOUT ? this.pageOf(shown.id) : -1;
+    if (page >= 0) this.page = page;
     if (this.maximizedId && !panes.some((pane) => pane.id === this.maximizedId)) {
       this.maximizedId = null;
     }
@@ -90,13 +109,16 @@ export class TerminalGrid implements Board {
 
   revealPane(id: string): void {
     if (this.visiblePanes().some((pane) => pane.id === id)) return;
-    if (this.maximizedId) {
+    const page = this.pageOf(id);
+    if (page < 0) return;
+    // Numa aba ja e um por vez: maximizar so vale enquanto se fica nela.
+    if (this.maximizedId && this.layout !== TABS_LAYOUT) {
       this.maximizedId = id;
       this.render();
       return;
     }
-    const index = this.panes.findIndex((pane) => pane.id === id);
-    if (index >= 0) this.setPage(Math.floor(index / capacity(this.layout)));
+    this.maximizedId = null;
+    this.setPage(page);
   }
 
   /** Paineis atualmente visiveis, na ordem em que aparecem. */
@@ -105,9 +127,7 @@ export class TerminalGrid implements Board {
       const pane = this.panes.find((p) => p.id === this.maximizedId);
       return pane ? [pane] : [];
     }
-    const size = capacity(this.layout);
-    const start = this.page * size;
-    return this.panes.slice(start, start + size);
+    return this.pages()[this.page] ?? [];
   }
 
   /**
@@ -117,7 +137,7 @@ export class TerminalGrid implements Board {
    */
   private shownLayout(count: number): GridLayoutId {
     if (this.maximizedId) return '1';
-    return count >= capacity(this.layout) ? this.layout : layoutFor(Math.max(1, count));
+    return count === capacity(this.layout) ? this.layout : layoutFor(Math.max(1, count));
   }
 
   private sizesFor(layout: GridLayoutId): TrackSizes {
@@ -130,6 +150,8 @@ export class TerminalGrid implements Board {
     const visible = this.visiblePanes();
     const layout = this.shownLayout(visible.length);
     const template = gridTemplate(layout);
+    // O nome e o estado ja estao na aba: o cabecalho encolhe.
+    this.element.classList.toggle('single-tab', this.layout === TABS_LAYOUT && visible.length === 1 && !this.isSplit(visible[0]!));
 
     // Remove do DOM apenas o que saiu de vista; os paineis em si continuam vivos.
     // Os divisores ficam enquanto o layout desenhado for o mesmo.
@@ -162,6 +184,11 @@ export class TerminalGrid implements Board {
 
     for (const pane of moved) pane.refit();
     this.onPagesChange();
+  }
+
+  /** Metade de uma aba dividida, sozinha na tela porque foi maximizada. */
+  private isSplit(pane: Panel): boolean {
+    return this.maximizedId === pane.id && splitOf(this.splits, pane.id) !== null;
   }
 
   private buildGutters(layout: GridLayoutId, template: ReturnType<typeof gridTemplate>): void {

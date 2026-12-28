@@ -12,6 +12,14 @@ import {
   wantsOwnSession,
   withHookSettings,
 } from './command.js';
+import {
+  runningSubagents,
+  withDetails,
+  withEnded,
+  withStarted,
+  type Subagent,
+  type SubagentDetails,
+} from './subagents.js';
 import type { Pty, PtyFactory } from './pty.js';
 import { SignalScanner } from './signals.js';
 import type { ReplaySnapshot, TerminalSize, TerminalSnapshot, TerminalSpec, TerminalStatus } from './types.js';
@@ -46,6 +54,18 @@ export interface HookBinding {
 const DEFAULT_SIZE: TerminalSize = { cols: 80, rows: 24 };
 /** Silencio apos o qual um terminal "running" passa a "idle". */
 const IDLE_AFTER_MS = 700;
+/**
+ * Terminado o ultimo subagente, o Claude retoma sozinho em instantes. Se nao
+ * retomar (o subagente foi morto), a volta e dada por terminada.
+ */
+const RESUME_GRACE_MS = 15_000;
+/**
+ * O Claude recebe os subagentes terminados um por volta: parar com outro ainda
+ * por entregar e retomar logo em seguida e uma volta so. Depois de um
+ * subagente recente, o fim espera este instante.
+ */
+const LAST_STOP_GRACE_MS = 2000;
+const RECENT_SUBAGENT_MS = 60_000;
 /** Output retido para re-anexar a UI (troca de layout, maximizar, reload). */
 const REPLAY_LIMIT_BYTES = 256 * 1024;
 
@@ -98,6 +118,15 @@ export class TerminalSession {
   private queued = false;
   /** O ultimo Stop nao avisou porque a fila ia responder; se ela desistir, avisa. */
   private stopSilenced = false;
+  private subagents: readonly Subagent[] = [];
+  /** O agente terminou a volta, mas ha subagentes rodando: ele ainda vai retomar. */
+  private delegating = false;
+  private resumeTimer: NodeJS.Timeout | null = null;
+  /**
+   * O pedido de permissao aberto e de um subagente: o agente principal pode
+   * andar (ou parar) sem que o pedido tenha sido respondido.
+   */
+  private childAsk: { readonly subagentId: string | null } | null = null;
   private foreground: string | null = null;
   private lastCommand: CommandResult | null = null;
   /** Inicio do comando rodando agora (marca C do OSC 133); `null` = nenhum. */
@@ -144,6 +173,7 @@ export class TerminalSession {
       notice: this.notice,
       attentionSince: this.attentionSince,
       agent: this.agent,
+      subagents: this.subagents,
       foreground: this.foreground,
       lastCommand: this.lastCommand,
       pendingPermission: this.ask,
@@ -165,8 +195,7 @@ export class TerminalSession {
 
     this.exitCode = null;
     this.scanner = new SignalScanner();
-    this.dropAsk();
-    this.agent = null;
+    this.forgetAgent();
     this.queued = false;
     this.foreground = null;
     this.lastCommand = null;
@@ -225,8 +254,7 @@ export class TerminalSession {
         return;
       }
       this.exitCode = code;
-      this.dropAsk();
-      this.agent = null;
+      this.forgetAgent();
       this.foreground = null;
       this.setStatus(code === 0 ? 'exited' : 'error');
     });
@@ -246,7 +274,10 @@ export class TerminalSession {
     this.stopSilenced = false;
     const phase = this.agent && agentPhaseAfterInput(this.agent.phase, data);
     const changed = (phase !== null && phase !== this.agent?.phase) || this.ask !== null;
-    if (phase !== null) this.agent = { ...this.agent!, phase };
+    if (phase !== null) {
+      this.childAsk = null;
+      this.agent = { ...this.agent!, phase: this.settled(phase) };
+    }
     // Respondeu no dialogo do terminal: o cartao do app sai.
     this.dropAsk();
     // Digitar e responder: o pedido explicito ja foi atendido.
@@ -293,7 +324,14 @@ export class TerminalSession {
    */
   agentEvent(event: AgentEvent): void {
     if (!this.pty) return;
-    if (event.sessionId && event.sessionId !== this.claudeSession) this.claudeSession = event.sessionId;
+    if (event.sessionId && event.sessionId !== this.claudeSession) {
+      this.claudeSession = event.sessionId;
+      // Os subagentes eram da conversa anterior.
+      this.subagents = [];
+      this.delegating = false;
+      this.childAsk = null;
+      this.cancelResume();
+    }
     const agent = this.agent ?? { phase: 'waiting' as const, turns: 0 };
     switch (event.kind) {
       case 'start':
@@ -301,22 +339,33 @@ export class TerminalSession {
         this.agent = agent;
         break;
       case 'prompt':
-        this.dropAsk();
-        this.agent = { ...agent, phase: 'working' };
+        // Tambem chega quando um subagente termina e o Claude retoma sozinho.
+        this.cancelResume();
+        this.delegating = false;
         this.stopSilenced = false;
         this.armed = true;
         this.attention = false;
-        this.notice = null;
+        this.closeOwnAsk();
+        this.agent = { ...agent, phase: this.childAsk ? 'permission' : 'working' };
         break;
       case 'stop':
-        this.dropAsk();
-        this.agent = { phase: 'waiting', turns: agent.turns + 1 };
-        this.attention = !this.queued;
-        this.stopSilenced = this.queued;
-        // Um pedido de permissao ainda aberto foi respondido: a volta terminou.
-        this.notice = null;
+        this.agent = agent;
+        this.onStop(event);
+        break;
+      case 'subagent-start':
+        // Chegou atrasado, com o agente ja encerrado: nao ha o que acompanhar.
+        if (!this.agent || !event.subagent) return;
+        this.cancelResume();
+        this.subagents = withStarted(this.subagents, event.subagent, Date.now());
+        break;
+      case 'subagent-stop':
+        if (!this.agent || !event.subagent) return;
+        this.subagents = withEnded(this.subagents, event.subagent.id, Date.now());
+        this.onSubagentsEnded();
         break;
       case 'permission':
+        // Com o agente principal parado, quem pede so pode ser um subagente.
+        if (this.delegating) this.childAsk ??= { subagentId: null };
         this.agent = { ...agent, phase: 'permission' };
         // Com o pedido do hook aberto, o texto dele (ferramenta e comando) diz mais.
         if (!this.ask) this.notice = event.message ?? PERMISSION_NOTICE;
@@ -325,12 +374,12 @@ export class TerminalSession {
         if (!event.ask) return;
         this.dropAsk();
         this.ask = event.ask;
+        this.childAsk = event.subagent || this.delegating ? { subagentId: event.subagent?.id ?? null } : null;
         this.agent = { ...agent, phase: 'permission' };
         this.notice = `quer usar ${event.ask.tool}: ${event.ask.summary}`.slice(0, 200);
         break;
       case 'end':
-        this.dropAsk();
-        this.agent = null;
+        this.forgetAgent();
         break;
     }
     this.emitUpdate();
@@ -345,7 +394,8 @@ export class TerminalSession {
     this.ask = null;
     if (answer !== 'release') {
       this.notice = null;
-      if (this.agent) this.agent = { ...this.agent, phase: 'working' };
+      this.childAsk = null;
+      if (this.agent) this.agent = { ...this.agent, phase: this.settled('working') };
     }
     this.emitUpdate();
     return true;
@@ -360,6 +410,16 @@ export class TerminalSession {
 
   get pendingAskId(): string | null {
     return this.ask?.id ?? null;
+  }
+
+  /** O que o Claude gravou em disco sobre os subagentes deste terminal. */
+  setSubagentDetails(details: ReadonlyMap<string, SubagentDetails>): void {
+    const next = withDetails(this.subagents, details, Date.now());
+    if (next === this.subagents) return;
+    const ended = runningSubagents(next) < runningSubagents(this.subagents);
+    this.subagents = next;
+    if (ended) this.onSubagentsEnded();
+    this.emitUpdate();
   }
 
   /** A fila de tarefas tem (ou deixou de ter) um proximo prompt para este agente. */
@@ -383,10 +443,7 @@ export class TerminalSession {
     const agentGone = this.agent !== null && program === null;
     if (program === this.foreground && !agentGone) return;
     this.foreground = program;
-    if (agentGone) {
-      this.dropAsk();
-      this.agent = null;
-    }
+    if (agentGone) this.forgetAgent();
     this.emitUpdate();
   }
 
@@ -427,7 +484,7 @@ export class TerminalSession {
 
   /** Encerra definitivamente. Nao emite update: a sessao sai do workspace. */
   dispose(): void {
-    this.dropAsk();
+    this.forgetAgent();
     this.disposed = true;
     this.pendingRestart = false;
     this.clearIdleTimer();
@@ -475,6 +532,94 @@ export class TerminalSession {
       this.commandStartedAt = null;
       this.emitUpdate();
     }
+  }
+
+  /**
+   * O agente principal parou. Com subagentes rodando a volta nao acabou: ele
+   * retoma sozinho quando terminarem, e so o ultimo Stop conta.
+   */
+  private onStop(event: AgentEvent): void {
+    this.cancelResume();
+    const now = Date.now();
+    for (const task of event.running ?? []) this.subagents = withStarted(this.subagents, task, now);
+    // O Claude diz que nada mais roda: quem sobrou terminou sem avisar.
+    if (event.running?.length === 0) this.subagents = withEnded(this.subagents, null, now);
+    const running = runningSubagents(this.subagents);
+    if (running === 0) {
+      if (!this.subagents.some((agent) => agent.endedAt !== null && now - agent.endedAt < RECENT_SUBAGENT_MS)) {
+        this.finishTurn();
+        return;
+      }
+      this.childAsk = null;
+      this.finishUnlessResumed(LAST_STOP_GRACE_MS);
+    }
+    this.delegating = true;
+    this.stopSilenced = false;
+    this.attention = false;
+    this.closeOwnAsk();
+    this.agent = { ...this.agent!, phase: this.childAsk ? 'permission' : 'delegating' };
+  }
+
+  private finishTurn(): void {
+    this.delegating = false;
+    this.childAsk = null;
+    this.dropAsk();
+    this.agent = { phase: 'waiting', turns: (this.agent?.turns ?? 0) + 1 };
+    this.attention = !this.queued;
+    this.stopSilenced = this.queued;
+    // Um pedido de permissao ainda aberto foi respondido: a volta terminou.
+    this.notice = null;
+  }
+
+  private onSubagentsEnded(): void {
+    const running = this.subagents.filter((agent) => agent.endedAt === null);
+    const asker = this.childAsk?.subagentId;
+    if (this.childAsk && (asker ? !running.some((agent) => agent.id === asker) : running.length === 0)) {
+      // Quem pedia permissao ja saiu: o pedido foi resolvido.
+      this.childAsk = null;
+      this.closeOwnAsk();
+      if (this.agent?.phase === 'permission') this.agent = { ...this.agent, phase: this.settled('working') };
+    }
+    if (this.delegating && running.length === 0 && !this.resumeTimer) this.finishUnlessResumed(RESUME_GRACE_MS);
+  }
+
+  /** Da a volta por terminada em `delay`, se o Claude nao retomar antes. */
+  private finishUnlessResumed(delay: number): void {
+    this.cancelResume();
+    this.resumeTimer = setTimeout(() => {
+      this.resumeTimer = null;
+      if (!this.agent || !this.delegating) return;
+      this.finishTurn();
+      this.emitUpdate();
+    }, delay);
+    this.resumeTimer.unref?.();
+  }
+
+  private cancelResume(): void {
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
+  }
+
+  /** Respondido um pedido, o agente volta ao que fazia: trabalhar ou esperar os subagentes. */
+  private settled(phase: AgentState['phase']): AgentState['phase'] {
+    return this.delegating ? 'delegating' : phase;
+  }
+
+  /** Fecha o pedido aberto, a menos que seja de um subagente (que segue esperando). */
+  private closeOwnAsk(): void {
+    if (this.childAsk) return;
+    this.dropAsk();
+    this.notice = null;
+  }
+
+  /** O agente saiu (ou o terminal reiniciou): nada dele continua valendo. */
+  private forgetAgent(): void {
+    this.dropAsk();
+    this.cancelResume();
+    this.agent = null;
+    this.subagents = [];
+    this.delegating = false;
+    this.childAsk = null;
   }
 
   /** Tira o pedido de cena e solta o hook que o esperava. */

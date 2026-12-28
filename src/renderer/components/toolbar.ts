@@ -1,17 +1,20 @@
-import type { UsageSummary } from '../../domain/usage/types.js';
-import { gridTemplate, LAYOUTS, type LayoutId } from '../../domain/workspace/layout.js';
-import type { MultiTermApi } from '../../shared/contract.js';
+import { gridTemplate, LAYOUTS, TABS_LAYOUT, type LayoutId } from '../../domain/workspace/layout.js';
+import type { PaneColor } from '../../domain/workspace/colors.js';
+import { paneColorVar } from './color-menu.js';
 import { openContextMenu } from './context-menu.js';
-import { UsageBar } from './usage-bar.js';
+import type { TabBar } from './tab-bar.js';
 
 export interface ToolbarCallbacks {
   onNewTerminal(): void;
   /** Trocar de workspace (ou criar/renomear/apagar). */
   onWorkspaces(): void;
+  /** Botao direito no nome do workspace: escolher a cor dele. */
+  onWorkspaceColor(anchor: HTMLElement): void;
   /** Abrir um terminal a partir de um template. */
   onTemplates(): void;
   onNewNote(): void;
   onNewTaskList(): void;
+  onOpenDoc(): void;
   onLayout(layout: LayoutId): void;
   onPage(delta: number): void;
   /** Pular para o proximo terminal que pediu atencao. */
@@ -21,13 +24,14 @@ export interface ToolbarCallbacks {
   onSettings(): void;
   /** Abre/fecha o painel de agentes. */
   onToggleAgents(): void;
+  /** Abre/fecha a barra lateral de workspaces. */
+  onToggleSidebar(): void;
   /** Reiniciar instalando a versao nova ja baixada. */
   onInstallUpdate(): void;
 }
 
 export class Toolbar {
   readonly element = document.createElement('div');
-  private readonly usage: UsageBar;
   private readonly layoutBtn = document.createElement('button');
   private layout: LayoutId = 'free';
   private readonly pageGroup = document.createElement('div');
@@ -38,44 +42,55 @@ export class Toolbar {
   private readonly sessionGroup = document.createElement('div');
   private readonly restoreBtn = document.createElement('button');
   private readonly workspaceBtn = document.createElement('button');
+  /** Nome do workspace e as abas dele, numa moldura com a cor dele. */
+  private readonly workspaceGroup = document.createElement('div');
   private readonly agentsBtn = document.createElement('button');
+  private readonly sidebarBtn = document.createElement('button');
   private readonly updateBtn = document.createElement('button');
 
-  constructor(private readonly callbacks: ToolbarCallbacks, api: MultiTermApi) {
+  constructor(private readonly callbacks: ToolbarCallbacks, private readonly tabs: TabBar) {
     this.element.className = 'toolbar';
 
-    const brand = document.createElement('span');
-    brand.className = 'brand';
-    brand.textContent = 'MultiTerm';
+    this.sidebarBtn.className = 'sidebar-btn';
+    this.sidebarBtn.textContent = '☰';
+    this.sidebarBtn.title = 'Barra lateral com os workspaces e seus terminais (Ctrl+Shift+B)';
+    this.sidebarBtn.setAttribute('aria-label', 'Barra lateral');
+    this.sidebarBtn.addEventListener('click', () => this.callbacks.onToggleSidebar());
 
     this.workspaceBtn.className = 'workspace-btn';
     this.workspaceBtn.addEventListener('click', () => this.callbacks.onWorkspaces());
+    this.workspaceBtn.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      this.callbacks.onWorkspaceColor(this.workspaceBtn);
+    });
 
     const newBtn = document.createElement('button');
-    newBtn.className = 'primary';
-    newBtn.textContent = '+ Terminal';
+    newBtn.className = 'new-btn';
+    newBtn.textContent = '+';
     newBtn.title = 'Novo terminal (Ctrl+Shift+T)';
+    newBtn.setAttribute('aria-label', 'Novo terminal');
     newBtn.addEventListener('click', () => this.callbacks.onNewTerminal());
 
-    const templatesBtn = document.createElement('button');
-    templatesBtn.className = 'primary templates-btn';
-    templatesBtn.textContent = '▾';
-    templatesBtn.title = 'Abrir um template de terminal';
-    templatesBtn.addEventListener('click', () => this.callbacks.onTemplates());
+    const moreBtn = document.createElement('button');
+    moreBtn.className = 'more-btn';
+    moreBtn.textContent = '▾';
+    moreBtn.title = 'Abrir template, nota ou lista de tarefas';
+    moreBtn.setAttribute('aria-haspopup', 'menu');
+    moreBtn.addEventListener('click', () => {
+      const box = moreBtn.getBoundingClientRect();
+      openContextMenu(box.left, box.bottom + 4, [
+        { label: 'Novo terminal', hint: 'Ctrl+Shift+T', run: () => this.callbacks.onNewTerminal() },
+        { label: 'Terminal de um template…', run: () => this.callbacks.onTemplates() },
+        null,
+        { label: 'Nova nota', hint: 'Ctrl+Shift+N', run: () => this.callbacks.onNewNote() },
+        { label: 'Nova lista de tarefas', hint: 'Ctrl+Shift+L', run: () => this.callbacks.onNewTaskList() },
+        { label: 'Abrir documento (.md)…', hint: 'Ctrl+Shift+E', run: () => this.callbacks.onOpenDoc() },
+      ]);
+    });
 
     const newGroup = document.createElement('div');
     newGroup.className = 'split-btn';
-    newGroup.append(newBtn, templatesBtn);
-
-    const noteBtn = document.createElement('button');
-    noteBtn.textContent = '+ Nota';
-    noteBtn.title = 'Novo bloco de notas (Ctrl+Shift+N)';
-    noteBtn.addEventListener('click', () => this.callbacks.onNewNote());
-
-    const tasksBtn = document.createElement('button');
-    tasksBtn.textContent = '+ Tarefas';
-    tasksBtn.title = 'Nova lista de tarefas (Ctrl+Shift+L)';
-    tasksBtn.addEventListener('click', () => this.callbacks.onNewTaskList());
+    newGroup.append(newBtn, moreBtn);
 
     // Um botao so com o layout atual; as opcoes abrem num menu.
     this.layoutBtn.className = 'layout-btn layout-picker';
@@ -111,14 +126,16 @@ export class Toolbar {
     discardBtn.addEventListener('click', () => this.callbacks.onDiscardSession());
     this.sessionGroup.append(this.restoreBtn, discardBtn);
 
+    this.workspaceGroup.className = 'workspace-group';
+    this.workspaceGroup.append(this.workspaceBtn, this.tabs.element);
+
     const spacer = document.createElement('div');
     spacer.className = 'spacer';
 
-    const usage = (this.usage = new UsageBar(api));
-
     this.agentsBtn.className = 'agents-btn';
-    this.agentsBtn.textContent = '◧ Agentes';
+    this.agentsBtn.textContent = '◨';
     this.agentsBtn.title = 'Painel com todos os agentes e o que cada um espera de voce (Ctrl+Shift+G)';
+    this.agentsBtn.setAttribute('aria-label', 'Painel de agentes');
     this.agentsBtn.addEventListener('click', () => this.callbacks.onToggleAgents());
 
     this.updateBtn.className = 'update-btn';
@@ -128,26 +145,24 @@ export class Toolbar {
     const settingsBtn = document.createElement('button');
     settingsBtn.className = 'settings-btn';
     settingsBtn.textContent = '⚙';
-    settingsBtn.title = 'Configuracoes: tema e tamanho da fonte (Ctrl+,)';
+    settingsBtn.title = 'Configuracoes e consumo do Claude (Ctrl+,)';
     settingsBtn.addEventListener('click', () => this.callbacks.onSettings());
 
     this.element.append(
-      brand,
-      this.workspaceBtn,
+      this.sidebarBtn,
+      this.workspaceGroup,
       newGroup,
-      noteBtn,
-      tasksBtn,
+      spacer,
       this.attentionBtn,
       this.sessionGroup,
-      spacer,
       this.updateBtn,
-      usage.element,
       this.pageGroup,
       this.layoutBtn,
       this.agentsBtn,
       settingsBtn,
     );
   }
+
   /** Versao nova baixada: o botao para reiniciar e atualizar aparece. */
   setUpdate(version: string | null): void {
     this.updateBtn.hidden = version === null;
@@ -162,33 +177,31 @@ export class Toolbar {
     this.agentsBtn.setAttribute('aria-pressed', String(open));
   }
 
-  setUsage(summary: UsageSummary): void {
-    this.usage.render(summary);
+  setSidebar(open: boolean): void {
+    this.sidebarBtn.classList.toggle('active', open);
+    this.sidebarBtn.setAttribute('aria-pressed', String(open));
   }
-
 
   setLayout(layout: LayoutId): void {
     this.layout = layout;
-    const name = document.createElement('span');
-    name.textContent = LAYOUT_NAMES[layout];
-    const caret = document.createElement('span');
-    caret.className = 'caret';
-    caret.textContent = '▾';
-    this.layoutBtn.replaceChildren(layoutIcon(layout), name, caret);
+    this.tabs.element.hidden = layout !== TABS_LAYOUT;
+    this.layoutBtn.replaceChildren(layoutIcon(layout));
+    this.layoutBtn.setAttribute('aria-label', `Layout: ${LAYOUT_NAMES[layout]}`);
     this.layoutBtn.title = `Layout: ${LAYOUT_TITLES[layout]}`;
   }
 
   /** Workspace em uso; `elsewhere` = algum terminal de outro workspace aguarda voce. */
-  setWorkspace(name: string, elsewhere: boolean): void {
+  setWorkspace(name: string, color: PaneColor, elsewhere: boolean): void {
+    this.workspaceGroup.style.setProperty('--ws-color', paneColorVar(color));
     this.workspaceBtn.textContent = `▤ ${name}`;
     this.workspaceBtn.classList.toggle('attention', elsewhere);
-    this.workspaceBtn.title = 'Workspace em uso: clique para trocar, criar, renomear ou apagar (Ctrl+Shift+O)' +
+    this.workspaceBtn.title = 'Workspace em uso: clique para trocar, criar, renomear ou apagar (Ctrl+Shift+O); botao direito para a cor' +
       (elsewhere ? '\n● Ha terminal aguardando voce em outro workspace.' : '');
   }
 
   setAttention(count: number): void {
     this.attentionBtn.hidden = count === 0;
-    this.attentionBtn.textContent = `● ${count} aguardando`;
+    this.attentionBtn.textContent = `● ${count}`;
     this.attentionBtn.title =
       count === 1
         ? 'Um terminal terminou e esta aguardando voce. Clique para ir ate ele.'
@@ -198,13 +211,14 @@ export class Toolbar {
   /** Terminais da sessao anterior esperando restauracao (vazio esconde). */
   setPendingSession(names: string[]): void {
     this.sessionGroup.hidden = names.length === 0;
-    this.restoreBtn.textContent = `⟲ Restaurar sessao (${names.length})`;
-    this.restoreBtn.title = `Reabre nas mesmas posicoes, com shells novos:\n${names.join('\n')}`;
+    this.restoreBtn.textContent = `⟲ Restaurar (${names.length})`;
+    this.restoreBtn.title = `Restaurar a sessao anterior: reabre nas mesmas posicoes, com shells novos:\n${names.join('\n')}`;
   }
 
   /** `waitingPages`: outras paginas com terminal aguardando (ganham um ●). */
   setPaging(page: number, pageCount: number, waitingPages: number[] = []): void {
-    this.pageGroup.hidden = pageCount <= 1;
+    // Com abas, elas ja fazem este papel.
+    this.pageGroup.hidden = pageCount <= 1 || this.layout === TABS_LAYOUT;
     const waiting = waitingPages.length > 0;
     this.pageLabel.textContent = `${page + 1}/${pageCount}${waiting ? ' ●' : ''}`;
     this.pageLabel.classList.toggle('attention', waiting);
@@ -217,7 +231,7 @@ export class Toolbar {
 }
 
 const LAYOUT_NAMES: Record<LayoutId, string> = {
-  '1': '1 painel',
+  '1': 'Abas',
   '2': '2 lado a lado',
   '3': '3 paineis',
   '4': 'Grade 2x2',
@@ -228,7 +242,7 @@ const LAYOUT_NAMES: Record<LayoutId, string> = {
 
 /** Detalhe curto no menu, a direita do nome. */
 const LAYOUT_HINTS: Record<LayoutId, string> = {
-  '1': 'um por tela',
+  '1': 'um por vez',
   '2': 'dois por tela',
   '3': '1 grande + 2',
   '4': 'quatro por tela',
@@ -238,7 +252,7 @@ const LAYOUT_HINTS: Record<LayoutId, string> = {
 };
 
 const LAYOUT_TITLES: Record<LayoutId, string> = {
-  '1': '1 painel por tela',
+  '1': 'abas, um painel por vez',
   '2': '2 paineis lado a lado',
   '3': '3 paineis: 1 inteiro a esquerda, 2 empilhados a direita',
   '4': '4 paineis (2x2)',

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import type { AgentEvent, PermissionAnswer } from '../../domain/terminal/agent.js';
 import { cleanCommand, wantsOwnSession } from '../../domain/terminal/command.js';
+import type { SubagentDetails } from '../../domain/terminal/subagents.js';
 import type { PtyFactory } from '../../domain/terminal/pty.js';
 import type { PaneColor } from '../../domain/workspace/colors.js';
 import { TerminalSession, type HookBinding, type TranscriptCheck } from '../../domain/terminal/session.js';
@@ -18,6 +19,8 @@ export interface TerminalServiceListeners {
   onClose(id: string): void;
   /** Um pedido de permissao saiu de cena sem resposta do app: soltar o hook. */
   onAskClosed?(askId: string): void;
+  /** O agente do terminal criou um arquivo Markdown. */
+  onDocument?(id: string, path: string): void;
 }
 
 /**
@@ -72,7 +75,9 @@ export class TerminalService {
     const id = this.hookTokens.get(token);
     const session = id ? this.sessions.get(id) : undefined;
     if (!session?.isAlive()) return false;
-    session.agentEvent(event);
+    // Nao muda o estado do agente: e so um arquivo para mostrar.
+    if (event.kind === 'document') this.listeners.onDocument?.(session.id, event.path!);
+    else session.agentEvent(event);
     return true;
   }
 
@@ -87,6 +92,11 @@ export class TerminalService {
   /** O hook desistiu de esperar o pedido `askId`. */
   permissionGone(askId: string): void {
     for (const session of this.sessions.values()) session.permissionGone(askId);
+  }
+
+  /** Detalhes lidos do disco para os subagentes do terminal. */
+  setSubagentDetails(id: string, details: ReadonlyMap<string, SubagentDetails>): void {
+    this.sessions.get(id)?.setSubagentDetails(details);
   }
 
   setQueued(id: string, queued: boolean): void {

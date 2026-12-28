@@ -1,6 +1,6 @@
 /**
- * Layouts suportados. Os numericos sao grades lado a lado (o numero indica
- * quantos paineis cabem); `free` e a area livre, com paineis flutuantes.
+ * Layouts suportados. `1` mostra um painel por vez, com abas; os outros
+ * numericos sao grades lado a lado (o numero indica quantos paineis cabem); `free` e a area livre, com paineis flutuantes.
  */
 export const LAYOUTS = ['1', '2', '3', '4', '6', '8', 'free'] as const;
 export type LayoutId = (typeof LAYOUTS)[number];
@@ -8,7 +8,9 @@ export type GridLayoutId = Exclude<LayoutId, 'free'>;
 
 export const GRID_LAYOUTS: readonly GridLayoutId[] = ['1', '2', '3', '4', '6', '8'];
 
-export const DEFAULT_LAYOUT: LayoutId = '4';
+export const TABS_LAYOUT = '1' satisfies GridLayoutId;
+
+export const DEFAULT_LAYOUT: LayoutId = TABS_LAYOUT;
 
 /** Celula da grade, em indices de trilha (base 0). */
 export interface GridCell {

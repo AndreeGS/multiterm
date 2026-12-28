@@ -13,7 +13,7 @@ import {
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { WorktreeService } from '../application/git/worktree-service.js';
@@ -23,6 +23,8 @@ import { NotesService } from '../application/notes/notes-service.js';
 import { TextsService } from '../application/canvas/texts-service.js';
 import { FramesService } from '../application/canvas/frames-service.js';
 import { TasksService } from '../application/tasks/tasks-service.js';
+import { SubagentService } from '../application/terminal/subagent-service.js';
+import { ClaudeSubagentReader } from '../infrastructure/usage/claude-subagent-reader.js';
 import { UsageService } from '../application/usage/usage-service.js';
 import { WorkspaceService } from '../application/workspace/workspace-service.js';
 import { cleanCommitMessage, parseWorktreeInfo, type WorktreeInfo } from '../domain/git/worktree.js';
@@ -45,8 +47,16 @@ import {
   type CanvasRect,
 } from '../domain/workspace/layout.js';
 import { parsePaneColor } from '../domain/workspace/colors.js';
+import { parsePaneTabs } from '../domain/workspace/pane-tabs.js';
 import { visibleBounds } from '../domain/workspace/config.js';
-import { editorArgv, parseSettings, WINDOW_BACKGROUND } from '../domain/workspace/settings.js';
+import { editorArgv, parseSettings, type Settings } from '../domain/workspace/settings.js';
+import { buildPalette } from '../domain/workspace/palette.js';
+import { isPhotoFile, PHOTO_EXTENSIONS } from '../domain/workspace/photo.js';
+import { PhotoStore } from '../infrastructure/persistence/photo-store.js';
+import { JsonDocsStore } from '../infrastructure/persistence/json-docs-store.js';
+import { isInside, listMarkdown, projectRoot, readDocImage, readMarkdown, resolveMarkdown } from '../infrastructure/docs/markdown-files.js';
+import { DocsService } from '../application/docs/docs-service.js';
+import type { DocPatch } from '../domain/docs/doc.js';
 import { parseTemplate } from '../domain/workspace/template.js';
 import { summarize } from '../domain/workspace/workspace.js';
 import { setSaveFailureListener, takeRecoveredFiles } from '../infrastructure/persistence/atomic-json.js';
@@ -72,10 +82,13 @@ let workspace: WorkspaceService;
 let terminals: TerminalService;
 let attention: AttentionNotifier;
 let usage: UsageService;
+let subagents: SubagentService;
 let notes: NotesService;
 let texts: TextsService;
 let frames: FramesService;
 let tasks: TasksService;
+let docs: DocsService;
+let photos: PhotoStore;
 let hooks: ClaudeHooks | null = null;
 const updater = new Updater(
   () => workspace.current().settings.checkUpdates,
@@ -135,6 +148,11 @@ function send(channel: string, ...args: unknown[]): void {
   }
 }
 
+/** Cor da janela antes do renderer pintar (evita um flash escuro no tema claro). */
+function windowBackground({ theme, colors }: Settings): string {
+  return buildPalette(theme, colors).colors.background;
+}
+
 function createWindow(): void {
   const { settings } = workspace.current();
   const window = visibleBounds(workspace.current().window, screen.getAllDisplays().map((display) => display.workArea));
@@ -146,7 +164,7 @@ function createWindow(): void {
     height: window.height,
     minWidth: 720,
     minHeight: 480,
-    backgroundColor: WINDOW_BACKGROUND[settings.theme],
+    backgroundColor: windowBackground(settings),
     title: 'MultiTerm',
     show: false,
     webPreferences: {
@@ -342,6 +360,7 @@ function registerIpc(): void {
       layoutSizes: active.layoutSizes,
       notes: notes.list(),
       taskLists: tasks.list(),
+      docs: docs.list(),
       texts: texts.list(),
       frames: frames.list(),
       recentDirs: config.recentDirs,
@@ -350,6 +369,7 @@ function registerIpc(): void {
       terminals: terminals.list(),
       terminalRects: Object.fromEntries(terminalRects),
       canvasView: active.canvasView,
+      paneTabs: config.paneTabs,
       settings: config.settings,
       pendingSession,
       defaultDir: config.recentDirs[0] ?? homedir(),
@@ -433,6 +453,14 @@ function registerIpc(): void {
     if (typeof name === 'string') workspace.renameWorkspace(id, name);
     return workspace.current().workspaces.map(summarize);
   });
+  on(CHANNELS.workspaceSetColor, (_event, id: unknown, raw: unknown) => {
+    const color = parsePaneColor(raw);
+    if (typeof id === 'string' && color) workspace.setWorkspaceColor(id, color);
+  });
+  on(CHANNELS.setPaneTabs, (_event, tabs: unknown) => {
+    // Saindo do app os terminais fecham um a um: as divisoes nao se desfazem por isso.
+    if (!shutDown) workspace.setPaneTabs(parsePaneTabs(tabs));
+  });
   handle(CHANNELS.workspaceDelete, (_event, id: string) => {
     if (!workspace.removeWorkspace(id)) return null;
     for (const snapshot of terminals.list()) {
@@ -442,6 +470,7 @@ function registerIpc(): void {
     pendingSession = pendingSession.filter((entry) => entry.workspaceId !== id);
     notes.removeWorkspace(id);
     tasks.removeWorkspace(id);
+    docs.removeWorkspace(id);
     texts.removeWorkspace(id);
     frames.removeWorkspace(id);
     persistTerminals();
@@ -493,6 +522,8 @@ function registerIpc(): void {
     return url;
   });
   handle(CHANNELS.openInEditor, (_event, id: unknown) => {
+    const doc = typeof id === 'string' ? docs.get(id) : null;
+    if (doc) return openInEditor(doc.path, dirname(doc.path));
     const snapshot = typeof id === 'string' ? terminals.snapshot(id) : null;
     if (!snapshot) return 'Terminal nao encontrado.';
     return openInEditor(snapshot.worktree?.path ?? snapshot.cwd);
@@ -565,7 +596,7 @@ function registerIpc(): void {
   on(CHANNELS.setSettings, (_event, settings: unknown) => {
     const parsed = parseSettings(settings);
     workspace.setSettings(parsed);
-    mainWindow?.setBackgroundColor(WINDOW_BACKGROUND[parsed.theme]);
+    mainWindow?.setBackgroundColor(windowBackground(parsed));
   });
 
   handle(CHANNELS.noteCreate, () => notes.create(workspace.active().id));
@@ -573,6 +604,51 @@ function registerIpc(): void {
     if (typeof patch === 'object' && patch !== null) notes.update(id, withKnownWorkspace(patch));
   });
   handle(CHANNELS.noteDelete, (_event, id: string) => notes.remove(id));
+
+  // Terminal ou documento de onde veio o pedido: diz a pasta e o workspace.
+  const origin = (id: unknown): { dir: string; workspaceId: string } => {
+    const terminal = typeof id === 'string' ? terminals.snapshot(id) : null;
+    if (terminal) return { dir: terminal.cwd, workspaceId: terminal.workspaceId };
+    const doc = typeof id === 'string' ? docs.get(id) : null;
+    if (doc) return { dir: dirname(doc.path), workspaceId: doc.workspaceId };
+    return { dir: workspace.current().recentDirs[0] ?? homedir(), workspaceId: workspace.active().id };
+  };
+  handle(CHANNELS.docOpen, (_event, raw: unknown, fromId: unknown) => {
+    const { dir, workspaceId } = origin(fromId);
+    const path = typeof raw === 'string' ? resolveMarkdown(raw, dir) : null;
+    if (!path) throw new Error(`Nao achei ${typeof raw === 'string' ? raw.slice(0, 300) : 'o arquivo'} a partir de ${dir}.`);
+    return docs.open(path, workspaceId);
+  });
+  // O arquivo lido e sempre o de um documento aberto: o renderer so manda o id.
+  handle(CHANNELS.docRead, (_event, id: unknown) => {
+    const doc = typeof id === 'string' ? docs.get(id) : null;
+    return doc ? readMarkdown(doc.path) : { error: 'Documento fechado.' };
+  });
+  handle(CHANNELS.docImage, (_event, id: unknown, src: unknown) => {
+    const doc = typeof id === 'string' ? docs.get(id) : null;
+    return doc && typeof src === 'string' ? readDocImage(doc.path, src) : null;
+  });
+  handle(CHANNELS.docList, async (_event, fromId: unknown) => {
+    const root = projectRoot(origin(fromId).dir);
+    return { root, files: await listMarkdown(root) };
+  });
+  on(CHANNELS.docUpdate, (_event, id: string, patch: DocPatch) => {
+    if (typeof patch === 'object' && patch !== null) docs.update(id, withKnownWorkspace(patch));
+  });
+  handle(CHANNELS.docClose, (_event, id: string) => docs.remove(id));
+
+  handle(CHANNELS.photoPick, async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Foto de fundo',
+      defaultPath: app.getPath('pictures'),
+      filters: [{ name: 'Imagens', extensions: [...PHOTO_EXTENSIONS, 'jpeg'] }],
+      properties: ['openFile'],
+    });
+    const [path] = result.filePaths;
+    return result.canceled || !path ? null : photos.import(path);
+  });
+  handle(CHANNELS.photoUrl, (_event, file: unknown) => (isPhotoFile(file) ? photos.url(file) : null));
 
   handle(CHANNELS.taskListCreate, () => tasks.create(workspace.active().id));
   on(CHANNELS.taskListUpdate, (_event, id: string, patch: TaskListPatch) => {
@@ -650,13 +726,14 @@ function confirmQuit(event: Electron.Event, proceed: () => void): boolean {
  * Abre `dir` no editor das configuracoes, como processo solto (sobrevive ao
  * app) e sem shell. Devolve a mensagem de erro, ou `null` se abriu.
  */
-function openInEditor(dir: string): Promise<string | null> {
+/** `target` = a pasta ou o arquivo a abrir; `dir` = onde o editor roda. */
+function openInEditor(target: string, dir = target): Promise<string | null> {
   const command = workspace.current().settings.editorCommand;
-  const argv = editorArgv(command, dir);
+  const argv = editorArgv(command, target);
   if (!argv) return Promise.resolve('Configure o editor em Configuracoes (Ctrl+,).');
   const [program, ...args] = argv;
   // Sem isto, a pasta apagada viraria um ENOENT confundido com "editor nao encontrado".
-  if (!existsSync(dir)) return Promise.resolve(`A pasta ${dir} nao existe mais.`);
+  if (!existsSync(target)) return Promise.resolve(`${target} nao existe mais.`);
   return new Promise((resolve) => {
     try {
       const child = spawn(program, args, { cwd: dir, detached: true, stdio: 'ignore' });
@@ -680,10 +757,12 @@ function shutdown(): void {
   shutDown = true;
   persistBounds();
   usage?.stop();
+  subagents?.stop();
   worktreeStatus.stop();
   updater.stop();
   if (foregroundTimer) clearInterval(foregroundTimer);
   hooks?.stop();
+  docs?.stop();
   output.dispose();
   terminals?.closeAll();
   flushData();
@@ -696,6 +775,7 @@ function flushData(): void {
   texts?.flush();
   frames?.flush();
   tasks?.flush();
+  docs?.flush();
 }
 
 /**
@@ -707,6 +787,7 @@ function adoptOrphans(): void {
   const target = workspace.active().id;
   notes.adoptOrphans(validIds, target);
   tasks.adoptOrphans(validIds, target);
+  docs.adoptOrphans(validIds, target);
   texts.adoptOrphans(validIds, target);
   frames.adoptOrphans(validIds, target);
   if (pendingSession.every((entry) => validIds.has(entry.workspaceId))) return;
@@ -762,6 +843,10 @@ if (!app.requestSingleInstanceLock()) {
     texts = new TextsService(new JsonTextsStore(app.getPath('userData')));
     frames = new FramesService(new JsonFramesStore(app.getPath('userData')));
     tasks = new TasksService(new JsonTasksStore(app.getPath('userData')));
+    docs = new DocsService(new JsonDocsStore(app.getPath('userData')), (id) => send(CHANNELS.docChanged, id));
+    photos = new PhotoStore(app.getPath('userData'));
+    // Trocar de foto deixa a anterior no disco ate aqui: "cancelar" nao existe nas configuracoes.
+    photos.prune(workspace.current().settings.photo.file);
     attention = new AttentionNotifier(() => mainWindow, (id) => send(CHANNELS.focusTerminal, id));
     // Antes dos terminais: cada um nasce sabendo onde mandar os hooks do Claude.
     hooks = startClaudeHooks(app.getPath('userData'), process.execPath, {
@@ -794,6 +879,12 @@ if (!app.requestSingleInstanceLock()) {
         send(CHANNELS.closed, id);
       },
       onAskClosed: (askId) => hooks?.answer(askId, 'release'),
+      onDocument: (id, path) => {
+        const snapshot = terminals.snapshot(id);
+        if (!snapshot || !workspace.current().settings.openWrittenDocs) return;
+        // Fora do projeto (planos e memorias do proprio Claude) nao e uma spec sua.
+        if (isInside(projectRoot(snapshot.cwd), path) && !isInside(join(homedir(), '.claude'), path)) send(CHANNELS.docWritten, id, path);
+      },
     }, (sessionId) => hasClaudeTranscript(sessionId), hooks?.config ?? null);
     foregroundTimer = setInterval(() => terminals.refreshForeground(), FOREGROUND_POLL_MS);
     foregroundTimer.unref();
@@ -811,7 +902,10 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     createWindow();
     usage.start();
+    subagents = new SubagentService(terminals, new ClaudeSubagentReader());
+    subagents.start();
     worktreeStatus.start();
+    docs.start();
     updater.start();
 
     app.on('activate', () => {

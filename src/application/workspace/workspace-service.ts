@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { type AppConfig, withRecentCommand, withRecentDir } from '../../domain/workspace/config.js';
 import type { CanvasView, GridLayoutId, LayoutId, TrackSizes } from '../../domain/workspace/layout.js';
+import type { PaneColor } from '../../domain/workspace/colors.js';
+import type { PaneTabs } from '../../domain/workspace/pane-tabs.js';
 import type { SavedTerminal, WindowBounds } from '../../domain/workspace/config.js';
 import type { Settings } from '../../domain/workspace/settings.js';
 import { withTemplate, type TerminalTemplate } from '../../domain/workspace/template.js';
@@ -8,6 +10,7 @@ import {
   cleanWorkspaceName,
   createWorkspace,
   MAX_WORKSPACES,
+  nextWorkspaceColor,
   type Workspace,
 } from '../../domain/workspace/workspace.js';
 import type { JsonConfigStore } from '../../infrastructure/persistence/json-config-store.js';
@@ -54,7 +57,7 @@ export class WorkspaceService {
   /** `null` quando ja ha o maximo de workspaces. */
   createWorkspace(name: string): Workspace | null {
     if (this.config.workspaces.length >= MAX_WORKSPACES) return null;
-    const workspace = createWorkspace(randomUUID(), name);
+    const workspace = createWorkspace(randomUUID(), name, nextWorkspaceColor(this.config.workspaces.map((w) => w.color)));
     this.config = { ...this.config, workspaces: [...this.config.workspaces, workspace] };
     this.scheduleSave();
     return workspace;
@@ -63,6 +66,10 @@ export class WorkspaceService {
   renameWorkspace(id: string, name: string): void {
     const clean = cleanWorkspaceName(name);
     if (clean) this.patchWorkspace(id, { name: clean });
+  }
+
+  setWorkspaceColor(id: string, color: PaneColor): void {
+    this.patchWorkspace(id, { color });
   }
 
   /**
@@ -89,6 +96,11 @@ export class WorkspaceService {
   setLayoutSizes(layout: GridLayoutId, sizes: TrackSizes): void {
     const active = this.active();
     this.patchWorkspace(active.id, { layoutSizes: { ...active.layoutSizes, [layout]: sizes } });
+  }
+
+  setPaneTabs(paneTabs: PaneTabs): void {
+    this.config = { ...this.config, paneTabs };
+    this.scheduleSave();
   }
 
   setCanvasView(canvasView: CanvasView): void {
