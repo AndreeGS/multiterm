@@ -507,10 +507,11 @@ pedir atencao — que e o momento em que um agente normalmente devolve o control
 para voce:
 
 - o painel ganha borda ambar e o ponto de status pulsa;
-- a barra superior mostra `● N aguardando`; clicar percorre esses terminais,
+- a barra superior mostra `● N`; clicar percorre esses terminais,
   trocando de pagina se preciso;
-- se a janela **nao** estiver em foco, sai uma notificacao nativa do sistema,
-  o icone pisca na barra de tarefas e o contador aparece no badge.
+- se a janela **nao** estiver em foco, o icone pisca na barra de tarefas e o
+  contador aparece no badge. Ficar ocioso nao gera notificacao nativa (seria
+  uma a cada comando); ela fica reservada ao pedido explicito, abaixo.
 
 O pedido some assim que voce foca o terminal, ou se ele voltar a produzir
 output. Nada disso tenta interpretar o que o agente esta fazendo.
