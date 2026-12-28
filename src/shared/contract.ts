@@ -5,6 +5,8 @@
 import type { PermissionAnswer } from '../domain/terminal/agent.js';
 import type { ReplaySnapshot, TerminalSnapshot, TerminalSpec } from '../domain/terminal/types.js';
 import type { UsageSummary } from '../domain/usage/types.js';
+import type { Doc, DocContent, DocFile, DocPatch } from '../domain/docs/doc.js';
+import type { Photo } from '../domain/workspace/photo.js';
 import type { Note, NotePatch } from '../domain/notes/note.js';
 import type { CanvasText, CanvasTextPatch } from '../domain/canvas/text.js';
 import type { CanvasFrame, CanvasFramePatch } from '../domain/canvas/frame.js';
@@ -13,6 +15,7 @@ import type { LayoutSizes, SavedTerminal } from '../domain/workspace/config.js';
 import type { CanvasRect, CanvasView, GridLayoutId, LayoutId, TrackSizes } from '../domain/workspace/layout.js';
 import type { Settings } from '../domain/workspace/settings.js';
 import type { PaneColor } from '../domain/workspace/colors.js';
+import type { PaneTabs } from '../domain/workspace/pane-tabs.js';
 import type { TemplateInput, TerminalTemplate } from '../domain/workspace/template.js';
 import type { GitInfo, MergeResult, WorktreeDiff, WorktreeInfo, WorktreeStatus } from '../domain/git/worktree.js';
 import type { Workspace, WorkspaceSummary } from '../domain/workspace/workspace.js';
@@ -25,6 +28,8 @@ export interface BootstrapState {
   readonly layoutSizes: LayoutSizes;
   readonly notes: Note[];
   readonly taskLists: TaskList[];
+  /** Documentos Markdown abertos. */
+  readonly docs: Doc[];
   /** Textos soltos da area livre. */
   readonly texts: CanvasText[];
   /** Molduras (grupos) da area livre. */
@@ -37,6 +42,8 @@ export interface BootstrapState {
   /** Posicao de cada terminal na area livre, por id. */
   readonly terminalRects: Record<string, CanvasRect>;
   readonly canvasView: CanvasView | null;
+  /** Ordem das abas e as divididas. */
+  readonly paneTabs: PaneTabs;
   readonly settings: Settings;
   /** Terminais da sessao anterior, esperando o usuario restaurar ou descartar. */
   readonly pendingSession: SavedTerminal[];
@@ -125,7 +132,7 @@ export interface MultiTermApi {
   worktreeMerge(id: string): Promise<{ base: string; result: MergeResult }>;
   /** Envia a branch e abre um PR (gh) contra a base; devolve a URL. */
   worktreeOpenPr(id: string): Promise<string>;
-  /** Abre o diretorio do terminal no editor das configuracoes; erro = mensagem para o usuario. */
+  /** Abre o diretorio do terminal (ou o arquivo do documento) no editor das configuracoes; erro = mensagem para o usuario. */
   openInEditor(id: string): Promise<string | null>;
 
   /** Salva (ou substitui, pelo nome) um template; devolve a lista atualizada. */
@@ -137,6 +144,7 @@ export interface MultiTermApi {
   /** `null` se ja ha o maximo de workspaces. Nao troca para ele. */
   createWorkspace(name: string): Promise<Workspace | null>;
   renameWorkspace(id: string, name: string): Promise<WorkspaceSummary[]>;
+  setWorkspaceColor(id: string, color: PaneColor): void;
   /**
    * Apaga o workspace e tudo dele (fecha os terminais, apaga notas, tarefas,
    * textos e grupos). Devolve o workspace em uso depois; `null` se recusou
@@ -152,6 +160,8 @@ export interface MultiTermApi {
   setLayout(layout: LayoutId): void;
   /** Persiste as proporcoes de uma grade depois de arrastar um divisor. */
   setLayoutSizes(layout: GridLayoutId, sizes: TrackSizes): void;
+  /** Persiste a ordem das abas e as divididas. */
+  setPaneTabs(tabs: PaneTabs): void;
   /** Persiste pan/zoom da area livre (o main agrupa as escritas). */
   setCanvasView(view: CanvasView): void;
   /** Persiste tema e tamanhos de fonte (o renderer ja aplicou). */
@@ -161,6 +171,29 @@ export interface MultiTermApi {
   /** Fire-and-forget: chamado a cada tecla; o main agrupa as escritas. */
   updateNote(id: string, patch: NotePatch): void;
   deleteNote(id: string): Promise<void>;
+
+  /**
+   * Abre um `.md` (ou devolve o que ja esta aberto). Caminho relativo vale a
+   * partir do terminal ou documento `fromId`. Rejeita se o arquivo nao existe.
+   */
+  openDoc(path: string, fromId: string | null): Promise<Doc>;
+  readDoc(id: string): Promise<DocContent>;
+  /** Imagem local citada pelo documento, como `data:` URL; `null` = remota ou ilegivel. */
+  readDocImage(id: string, src: string): Promise<string | null>;
+  /** Os `.md` do projeto do terminal ou documento `fromId`, do mais recente ao mais antigo. */
+  listDocs(fromId: string | null): Promise<{ root: string; files: DocFile[] }>;
+  updateDoc(id: string, patch: DocPatch): void;
+  /** Fecha o painel; o arquivo fica. */
+  closeDoc(id: string): Promise<void>;
+  /** O arquivo de um documento aberto mudou no disco. */
+  onDocChanged(listener: (id: string) => void): () => void;
+  /** O Claude do terminal criou um `.md` no projeto. */
+  onDocWritten(listener: (terminalId: string, path: string) => void): () => void;
+
+  /** Escolhe a foto de fundo; `null` se cancelar. Rejeita se nao for uma imagem aceita. */
+  pickPhoto(): Promise<Photo | null>;
+  /** Foto guardada, como `data:` URL; `null` = sumiu. */
+  photoUrl(file: string): Promise<string | null>;
 
   createTaskList(): Promise<TaskList>;
   /** Fire-and-forget, como as notas. */
@@ -211,6 +244,8 @@ export const CHANNELS = {
   workspaceSwitch: 'workspace:switch',
   workspaceCreate: 'workspace:create',
   workspaceRename: 'workspace:rename',
+  workspaceSetColor: 'workspace:set-color',
+  setPaneTabs: 'workspace:set-pane-tabs',
   workspaceDelete: 'workspace:delete',
   sessionRestore: 'session:restore',
   sessionDiscard: 'session:discard',
@@ -218,6 +253,18 @@ export const CHANNELS = {
   noteCreate: 'note:create',
   noteUpdate: 'note:update',
   noteDelete: 'note:delete',
+
+  docOpen: 'doc:open',
+  docRead: 'doc:read',
+  docImage: 'doc:image',
+  docList: 'doc:list',
+  docUpdate: 'doc:update',
+  docClose: 'doc:close',
+  docChanged: 'doc:changed',
+  docWritten: 'doc:written',
+
+  photoPick: 'photo:pick',
+  photoUrl: 'photo:url',
 
   taskListCreate: 'tasks:create',
   taskListUpdate: 'tasks:update',

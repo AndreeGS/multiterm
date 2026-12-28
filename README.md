@@ -103,14 +103,17 @@ npm run smoke      # teste de integracao do PTY (headless, dentro do Electron)
 | `Ctrl+Shift+T` | Novo terminal (sempre) |
 | `Ctrl+Shift+N` | Novo bloco de notas |
 | `Ctrl+Shift+L` | Nova lista de tarefas |
+| `Ctrl+Shift+E` | Abrir um documento `.md` do projeto |
 | `Ctrl+Shift+W` | Fechar o painel em foco |
 | `Ctrl+Shift+M` | Maximizar / restaurar o painel em foco |
 | `F2` | Renomear o painel em foco |
 | `Ctrl+Shift+P` | Paleta: ir para qualquer painel ou executar qualquer acao |
 | `Alt+1` … `Alt+9` | Ir direto para o painel N (segurar `Alt` mostra os numeros) |
-| `Ctrl+PageDown` / `Ctrl+PageUp` | Painel seguinte / anterior |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Aba (painel) seguinte / anterior; `Ctrl+PageDown` / `Ctrl+PageUp` fazem o mesmo |
 | `Ctrl+Shift+A` | Proximo terminal aguardando voce (troca de workspace se preciso) |
+| `Ctrl+Shift+D` | Dividir a aba com outro painel / desfazer |
 | `Ctrl+Shift+O` | Workspaces: trocar, criar, renomear, apagar |
+| `Ctrl+Shift+B` | Barra lateral: workspaces e seus terminais |
 | `Ctrl+Shift+G` | Painel de agentes |
 | `Ctrl+Enter` (numa nota) | Envia a selecao ou a linha do cursor ao terminal vinculado |
 | `Ctrl+,` | Configuracoes (tema e tamanho da fonte) |
@@ -138,15 +141,17 @@ Botoes de cada painel: `■` interromper (Ctrl+C), `⟳` reiniciar o shell,
 
 Conjuntos nomeados de terminais, notas, tarefas, textos e grupos ("Projeto X",
 "Infra", "Estudos"), cada um com o **seu layout, as suas proporcoes e a sua
-vista da area livre**. O botao `▤ <nome>` na barra (ou `Ctrl+Shift+O`) abre a
-lista de workspaces:
+vista da area livre**. Cada um tem uma **cor**, que pinta a
+moldura das abas dele e o nome na barra lateral; ela e escolhida sozinha, e o
+botao direito no nome troca. O botao `▤ <nome>` na barra (ou `Ctrl+Shift+O`)
+abre a lista de workspaces:
 
 - clicar no nome troca para ele; o campo embaixo cria um novo (e ja troca);
 - `✎` renomeia ali mesmo, na linha (`Enter` salva, `Esc` cancela);
 - `🗑` pede confirmacao na propria linha, dizendo o que vai junto.
 
 - **Trocar nao fecha nada.** Os terminais dos outros workspaces continuam
-  rodando e avisando: o `● N aguardando` conta todos, o `▤` ganha um `●`
+  rodando e avisando: o `● N` conta todos, o `▤` ganha um `●`
   quando o aviso e de outro workspace, e percorrer os avisos (`Ctrl+Shift+A`)
   troca de workspace sozinho;
 - tudo que voce cria nasce no workspace em uso. Para levar um painel para
@@ -159,6 +164,26 @@ lista de workspaces:
 - **apagar** um workspace fecha os terminais dele e apaga notas, listas,
   textos e grupos. Da para apagar qualquer um, nao so o em uso; o ultimo nao
   pode ser apagado.
+
+### Barra lateral
+
+`☰` na barra (ou `Ctrl+Shift+B`) abre uma coluna a esquerda com todos os
+workspaces, cada um expansivel com os seus terminais (estado, cor, diretorio,
+branch do worktree e comando):
+
+- `▸` expande ou recolhe **sem trocar** de workspace; clicar no nome troca (no
+  que ja esta em uso, expande/recolhe);
+- clicar num terminal leva ate ele, trocando de workspace se preciso;
+- o `+` da linha abre um terminal naquele workspace; `● N` conta os que
+  aguardam voce, inclusive com o workspace recolhido;
+- um terminal com o Claude mostra embaixo os **subagentes** dele, em arvore (ver
+  "Subagentes");
+- botao direito: num workspace, trocar, novo terminal ou gerenciar; num
+  terminal, ir, mover para outro workspace ou fechar.
+
+Vem aberta; aberta ou fechada, e o que esta recolhido, fica lembrado. Notas e
+listas nao aparecem nela. Para ver os terminais por ordem de urgencia, use o
+painel de agentes.
 
 Quem ja usava o app antes dos workspaces cai num workspace **Principal** com
 tudo que tinha, no layout e na vista de antes.
@@ -257,7 +282,7 @@ voce abre sempre (ex.: "API dev", "Claude no front"):
 - no dialogo de novo terminal, marque **Salvar como template**. Sem nome
   digitado, o template leva o nome que o terminal ganhou. Salvar de novo com o
   mesmo nome substitui o anterior;
-- o `▾` ao lado de `+ Terminal` lista os templates e abre direto, sem dialogo;
+- `▾` ao lado do `+`, `Terminal de um template…`, lista os templates e abre direto, sem dialogo;
 - a paleta (`Ctrl+Shift+P`) tem `Novo: <template>` e `Apagar template: <nome>`;
 - no dialogo, os templates aparecem como chips no topo e preenchem o
   formulario, para ajustar antes de criar.
@@ -284,7 +309,15 @@ aplicado na hora e fica salvo no `config.json`:
 - **Tema**: *Escuro* (o original) ou *Papel pardo*, um bege claro em tom de
   papel kraft. No tema claro o xterm usa uma paleta ANSI escurecida e corrige o
   contraste de cores que os programas pintam por conta propria
-  (`minimumContrastRatio`), para nada sumir no fundo claro;
+  (`minimumContrastRatio`), para nada sumir no fundo claro. Abaixo deles, seis
+  combinacoes prontas (*Oceano*, *Floresta*, *Vinho*, *Violeta*, *Grafite*,
+  *Nevoa*);
+- **Suas cores**: destaque, fundo, paineis/terminais e texto, uma a uma; `↺`
+  volta a do tema. Bordas, realces e texto apagado sao calculados a partir
+  delas, e o app avisa quando o texto fica com pouco contraste;
+- **Foto de fundo**: PNG, JPG, WebP, AVIF ou GIF de ate 25 MB, com opacidade da
+  foto, opacidade dos paineis (de 30% a 100%) e desfoque. O app guarda uma
+  copia. Na area livre a foto aparece so no fundo, e os paineis ficam opacos;
 - **Fonte dos terminais e notas**: de 9 a 24px. Na area livre o zoom continua
   multiplicando por cima;
 - **Fonte dos terminais**: as familias (lista CSS, ex.: `"Iosevka", monospace`);
@@ -292,25 +325,47 @@ aplicado na hora e fica salvo no `config.json`:
 - **Cursor dos terminais**: bloco, barra ou sublinhado, piscando ou nao;
 - **Historico de cada terminal**: de 1.000 a 100.000 linhas (padrao 10.000);
 - **Tamanho da interface**: 90% a 140% para barra, cabecalhos e dialogos;
+- **Documentos**: abrir numa aba o `.md` que o Claude criar;
 - **Atualizacoes**: procurar versoes novas (so no app instalado por pacote);
 - **Editor**: o programa do "Abrir no editor" (padrao `code`; ex.: `cursor`,
   `subl -n`). As palavras sao separadas por espaco e o diretorio vai no fim,
   sem shell no meio.
 
 As cores da UI sao variaveis CSS em `renderer/styles.css` (`:root` e
-`:root[data-theme="paper"]`); as do xterm ficam em `renderer/theme.ts`, porque
+`:root[data-theme="paper"]`); as escolhidas entram por cima, calculadas em
+`domain/workspace/palette.ts`; as do xterm ficam em `renderer/theme.ts`, porque
 ele pinta num canvas e nao enxerga CSS.
 
 ## Layouts
 
-Os botoes de layout na barra superior mostram a forma de cada um:
+O botao de layout na barra superior mostra a forma em uso e abre a lista:
 
 | Layout | Forma |
 | --- | --- |
-| 1, 2 | um painel / dois lado a lado |
+| Abas | um painel por vez, com abas na barra superior (o padrao) |
+| 2 | dois lado a lado |
 | 3 | um painel de altura inteira a esquerda, dois empilhados a direita |
 | 4, 6, 8 | grades 2x2, 3x2, 4x2 |
 | Livre | area livre com paineis flutuantes (ver abaixo) |
+
+Nas **abas**, cada terminal, nota ou lista do workspace em uso ocupa a tela
+inteira. Elas ficam numa moldura com o nome e a cor do workspace. A aba mostra o
+estado, a cor do terminal (um risco), o nome e o numero do `Alt+N`, e fica
+destacada quando o terminal aguarda voce. Clicar troca, duplo clique renomeia, `✕`
+ou o botao do meio fecha, o botao direito abre o menu, e **arrastar muda a
+ordem**, que fica salva (`Esc` cancela); quando nao cabem todas, a roda do mouse rola.
+O cabecalho do terminal nao repete o nome e o estado: mostra o diretorio, numa
+linha so.
+
+**Dividir a aba** (`Ctrl+Shift+D`, ou o botao direito na aba) mostra outro painel, ou um
+terminal novo, lado a lado com o atual. As duas abas ficam vizinhas, marcadas com
+`◫`, e andam juntas ao arrastar; a divisoria do meio e arrastavel. O mesmo
+atalho desfaz. As divisoes ficam salvas e voltam ao restaurar a sessao.
+
+ Trocar
+de workspace volta para a aba em que voce estava nele. Quem vem de uma versao
+sem abas tem os workspaces em grade trocados para abas uma vez; a area livre
+fica como estava, e as grades continuam no botao de layout.
 
 Nas grades, **as divisorias entre os paineis sao arrastaveis**; duplo clique
 numa divisoria volta as proporcoes para iguais. As proporcoes ficam salvas por
@@ -374,11 +429,12 @@ Uma moldura com titulo que junta paineis e textos de um mesmo assunto ("API",
   salvas em `frames.json`. Nas grades nao aparecem.
 
 Ao abrir o app, se havia terminais na sessao anterior, aparece o botao
-**⟲ Restaurar sessao (N)** na barra: ele reabre cada terminal com o mesmo nome,
+**⟲ Restaurar (N)** na barra: ele reabre cada terminal com o mesmo nome,
 diretorio, shell e posicao — mas com um shell novo, os processos nao
 sobrevivem ao fechamento. O **historico** de cada um volta junto, com as cores,
 e uma linha `── sessao anterior, restaurada em ... ──` separa o que era do shell
-novo. O ✕ ao lado descarta a sessao (e os historicos). Enquanto voce nao
+novo. A tela de um programa que estava aberto (o Claude, um `vim`) nao entra no
+historico: ele volta por conta propria ou nao volta. O ✕ ao lado descarta a sessao (e os historicos). Enquanto voce nao
 escolher, ela continua guardada.
 
 ### Diretorio atual e Duplicar
@@ -396,7 +452,7 @@ com `(copia)`, comando inicial, cor e shell — no diretorio atual dele. Um
 
 ## Bloco de notas
 
-`+ Nota` (ou `Ctrl+Shift+N`) abre um painel de texto puro ao lado dos
+`▾` › `Nova nota` (ou `Ctrl+Shift+N`) abre um painel de texto puro ao lado dos
 terminais, para comandos, TODOs, anotacoes de um agente etc. Funciona em
 qualquer layout, igual a um terminal (maximizar, renomear com duplo clique).
 
@@ -405,9 +461,34 @@ qualquer layout, igual a um terminal (maximizar, renomear com duplo clique).
 - `Tab` indenta; `⧉` copia o texto inteiro.
 - Fechar (`✕`) **apaga** a nota; se ela tiver conteudo, o app pede confirmacao.
 
+## Documentos Markdown
+
+Um `.md` do projeto (a spec que o agente escreveu, o README) abre formatado num
+painel proprio, como uma aba ao lado do terminal. Quatro jeitos de abrir:
+
+- **clicando no caminho** no terminal: `docs/spec.md`, `Write(docs/spec.md)`,
+  `~/notas.md`. Um caminho relativo vale a partir do diretorio do terminal e
+  das pastas acima, ate a raiz do repositorio. Caminhos com espaco nao sao
+  reconhecidos;
+- **`Ctrl+Shift+E`** (ou `▾`, a paleta, o menu do terminal): lista os `.md` do
+  projeto, do mexido por ultimo ao mais antigo;
+- **pelos links** de outro documento;
+- **sozinho**, quando o Claude **cria** um `.md` dentro do projeto: a aba entra
+  ao lado da do terminal, destacada, sem tirar voce de onde esta. Editar um que
+  ja existia nao abre nada, nem os planos e memorias do `~/.claude`. Desliga em
+  Configuracoes; precisa dos hooks (ver *Estado do Claude Code pelos hooks*).
+
+O painel e so leitura e acompanha o arquivo: mudou no disco, redesenha sem
+perder a rolagem. `✎` abre no editor e `⧉` copia o caminho. Para ler a spec ao
+lado do terminal, divida a aba (`Ctrl+Shift+D`). Fechar nao toca no arquivo, e
+os documentos abertos voltam quando o app reabre.
+
+O conteudo nunca vira HTML da pagina: marcacao embutida aparece so como texto, e
+imagens remotas nao sao baixadas (as locais aparecem). Limite de 2 MB.
+
 ## Lista de tarefas
 
-`+ Tarefas` (ou `Ctrl+Shift+L`) abre um painel de checklist, para ir anotando
+`▾` › `Nova lista de tarefas` (ou `Ctrl+Shift+L`) abre um painel de checklist, para ir anotando
 o que falta e marcando o que ja foi feito. Funciona em qualquer layout, como
 as notas (maximizar, renomear com duplo clique).
 
@@ -436,7 +517,7 @@ na paleta) manda as pendentes uma a uma:
 
 - a primeira vai assim que o Claude estiver parado esperando voce; se ele
   estiver no meio de uma volta, espera ela terminar;
-- quando ele termina a volta (hook `Stop`), a tarefa enviada e **concluida** e
+- quando ele termina a volta (hook `Stop`, sem subagentes rodando), a tarefa enviada e **concluida** e
   a seguinte vai, na ordem da lista. A que esta com ele mostra `⏵ <terminal>`;
 - entre uma tarefa e outra o terminal nao pede atencao: a fila responde por
   voce. Quando ela acaba (ou para), o aviso volta;
@@ -553,7 +634,8 @@ Claude, nao precisa: os hooks (abaixo) ja avisam.
 
 Num terminal com o comando inicial `claude`, o app abre o Claude com
 `--settings <dados>/claude-hooks.json`, que liga hooks em `SessionStart`,
-`UserPromptSubmit`, `Stop`, `Notification`, `PermissionRequest` e `SessionEnd`. Os hooks somam com
+`UserPromptSubmit`, `Stop`, `Notification`, `PermissionRequest`, `SubagentStart`,
+`SubagentStop`, `SessionEnd` e `PostToolUse` (so da ferramenta `Write`). Os hooks somam com
 os seus: nada no `~/.claude` e tocado, e o cabecalho continua mostrando so
 `claude`. Cada hook roda um script do app que manda o evento ao MultiTerm por
 um socket local (em `$XDG_RUNTIME_DIR`, so do seu usuario), com o token do
@@ -570,12 +652,35 @@ terminal. Com isso, nesse terminal:
 - **a conversa segue o `/clear` e o `/resume`**: o terminal passa a acompanhar
   a conversa nova, o consumo no cabecalho tambem, e reiniciar (`⟳`) ou
   restaurar a sessao retoma a conversa em que voce estava;
-- habilita a **fila** da lista de tarefas.
+- habilita a **fila** da lista de tarefas;
+- **a spec que o Claude cria abre numa aba** (ver *Documentos Markdown*).
 
 Um `claude` digitado a mao no terminal nao passa por isso (fica com o palpite
 pelo silencio), nem um comando que ja traga `--settings` ou rode com `-p`. Se o
 Claude cair sem o `SessionEnd`, o app percebe pelo programa em foreground e
 volta ao palpite. No Windows os hooks ficam desligados.
+
+### Subagentes
+
+Quando o Claude do terminal abre subagentes, a barra lateral mostra cada um
+abaixo do terminal: a tarefa, ha quanto tempo roda e os tokens que ja usou. Um
+subagente aberto por outro fica recuado sob o pai; os terminados se juntam em
+`✓ N concluidos` (clicar abre a lista). O tooltip diz o tipo (`Explore`,
+`general-purpose`...).
+
+- Se o Claude termina a volta com subagentes ainda rodando, o terminal fica em
+  *Claude aguardando N subagentes*: **nao pede atencao, e a fila de tarefas nao
+  anda**. Ele retoma sozinho quando eles terminam, e so ai a volta conta.
+  Comandos em segundo plano (um `npm run dev`) nao seguram a volta;
+- o pedido de permissao de um subagente aparece no terminal como os outros;
+- se um subagente for morto e o Claude nao retomar em 15 segundos, a volta e
+  dada por terminada.
+
+Inicio e fim vem dos hooks `SubagentStart` e `SubagentStop`. A tarefa, o pai e
+os tokens vem dos arquivos que o Claude grava em `~/.claude/projects`, um
+formato interno dele: se mudar, os subagentes continuam aparecendo, com menos
+detalhe. E so para acompanhar: parar ou escrever a um subagente continua sendo
+pelo proprio Claude (`/tasks`).
 
 ### Permitir ou negar pelo app
 
@@ -600,7 +705,7 @@ app pelo socket e devolve a decisao ao Claude. Nos modos que nao perguntam
 
 ### Painel de agentes
 
-`◧ Agentes` na barra (ou `Ctrl+Shift+G`) abre uma coluna a direita com todos os
+`◨` na barra (ou `Ctrl+Shift+G`) abre uma coluna a direita com todos os
 terminais de todos os workspaces, na ordem do que precisa de voce: pedidos de
 permissao (respondiveis ali), aguardando (o que espera ha mais tempo primeiro),
 Claude trabalhando, os demais. Cada linha mostra o estado, ha quanto tempo
@@ -625,10 +730,10 @@ zsh, so se voce (ou o seu tema) configurou. Se o seu `.bashrc` substituir o
 
 ## Consumo de tokens
 
-A barra superior agrega as transcricoes locais do Claude Code
+O topo das configuracoes (`⚙`) agrega as transcricoes locais do Claude Code
 (`~/.claude/projects/**/*.jsonl`, ou `$CLAUDE_CONFIG_DIR`) e mostra tokens e
-custo estimado de hoje e dos ultimos 7 dias. O tooltip abre o detalhe por
-modelo; clicar atualiza na hora (tambem atualiza sozinho a cada minuto).
+custo estimado de hoje e dos ultimos 7 dias. `Por modelo` abre o detalhe;
+`Atualizar agora` rele na hora (tambem atualiza sozinho a cada minuto).
 
 **Por terminal**: o cabecalho de cada terminal com `claude` mostra o consumo
 da conversa dele (`90k · US$ 0,18`, com o detalhe no tooltip), e a paleta
@@ -646,11 +751,11 @@ semanal/diario ja foi usado nao existe em nenhum arquivo local: vem do servidor,
 e so o `/usage` dentro do Claude Code mostra. O custo e estimado pela tabela
 publica de precos da API (`src/domain/usage/pricing.ts`) — nao e fatura, e
 precisa de atualizacao quando saem modelos novos. Modelos fora da tabela contam
-tokens, mas nao custo, e sao listados no tooltip.
+tokens, mas nao custo, e sao listados ali.
 
 ## Persistencia
 
-Cinco arquivos em `app.getPath('userData')` (`~/.config/MultiTerm/` no Linux),
+Seis arquivos em `app.getPath('userData')` (`~/.config/MultiTerm/` no Linux),
 todos com escrita atomica, sem banco de dados:
 
 - `config.json`: tamanho/posicao da janela, os workspaces (nome, layout,
@@ -663,9 +768,12 @@ todos com escrita atomica, sem banco de dados:
 - `texts.json`: os textos soltos da area livre (conteudo, posicao, tamanho);
 - `frames.json`: as molduras (grupos) da area livre (titulo, cor, retangulo);
 - `tasks.json`: as listas de tarefas (titulo, itens, posicao na area livre e
-  terminal vinculado).
+  terminal vinculado);
+- `docs.json`: os documentos abertos (so o caminho e a posicao).
 
-Notas, listas, textos e grupos guardam o workspace a que pertencem.
+A foto de fundo fica copiada em `backgrounds/`.
+
+Notas, listas, documentos, textos e grupos guardam o workspace a que pertencem.
 
 Os processos dos terminais nao sobrevivem ao fechamento. O historico de cada
 terminal (ate 5.000 linhas, no maximo 2 MB) fica em `scrollback/<id>.txt`, so
@@ -692,6 +800,7 @@ src/
     notes/         formato e validacao das notas
     canvas/        textos soltos e molduras (grupos) da area livre
     tasks/         formato e validacao das listas de tarefas
+    docs/          documentos Markdown: formato e caminhos citados no terminal
     git/           worktrees: porta Git, caminho, nome de branch, parse do porcelain
   application/     casos de uso (orquestram o dominio)
     terminal/      TerminalService — unico dono do conjunto de sessoes
@@ -699,13 +808,16 @@ src/
     notes/         NotesService — notas, com save debounced
     canvas/        TextsService e FramesService, com save debounced
     tasks/         TasksService — listas de tarefas, com save debounced
+    docs/          DocsService — documentos abertos, e o aviso de que o arquivo mudou
   infrastructure/  adaptadores concretos
     terminal/      NodePtyFactory implementa a porta Pty
     agent/         socket dos hooks do Claude Code, script e --settings
+    docs/          achar, ler e listar os `.md` do projeto
     persistence/   JsonConfigStore, JsonNotesStore, JsonTextsStore,
-                   JsonTasksStore, JsonFramesStore (escrita atomica)
+                   JsonTasksStore, JsonFramesStore, JsonDocsStore
+                   (escrita atomica) e PhotoStore (foto de fundo)
   main/            processo principal do Electron: janela + IPC + wiring
-  renderer/        UI: paineis (terminal, nota, tarefas), grade, area livre, toolbar
+  renderer/        UI: paineis (terminal, nota, tarefas, documento), grade, area livre, toolbar
   shared/          contrato de IPC tipado, compartilhado pelos tres bundles
   test/            unit/ (node:test, logica pura) e pty-smoke (PTY real)
 ```

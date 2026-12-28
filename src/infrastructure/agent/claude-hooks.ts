@@ -46,10 +46,20 @@ process.stdin.on('end', () => {
   let data;
   try { data = JSON.parse(input); } catch { process.exit(0); }
   const ask = data.hook_event_name === 'PermissionRequest';
+  const written = data.hook_event_name === 'PostToolUse' && data.tool_input ? data.tool_input.file_path : undefined;
+  // De arquivos criados, so interessam os documentos.
+  if (data.hook_event_name === 'PostToolUse' && !/\\.(md|markdown|mdx)$/i.test(String(written))) process.exit(0);
   clearTimeout(timer);
   timer = setTimeout(() => process.exit(0), ask ? ${ASK_TIMEOUT_MS + 10_000} : 3000);
   let toolInput = data.tool_input;
   try { if (JSON.stringify(toolInput).length > 8000) toolInput = undefined; } catch { toolInput = undefined; }
+  // So subagentes: um servidor em segundo plano nao segura a volta do agente.
+  const subagents = data.hook_event_name === 'Stop' && Array.isArray(data.background_tasks)
+    ? data.background_tasks
+      .filter((task) => task && task.type === 'subagent' && task.status === 'running')
+      .slice(0, 30)
+      .map((task) => ({ id: task.id, type: task.agent_type, description: String(task.description || '').slice(0, 120) }))
+    : undefined;
   const line = JSON.stringify({
     token,
     event: data.hook_event_name,
@@ -59,6 +69,11 @@ process.stdin.on('end', () => {
     message: typeof data.message === 'string' ? data.message.slice(0, 500) : undefined,
     toolName: ask && typeof data.tool_name === 'string' ? data.tool_name.slice(0, 200) : undefined,
     toolInput: ask ? toolInput : undefined,
+    agentId: data.agent_id,
+    agentType: data.agent_type,
+    subagents,
+    path: written,
+    created: written && data.tool_response ? data.tool_response.type === 'create' : undefined,
   }) + '\\n';
   const client = net.connect(socket, () => (ask ? client.write(line) : client.end(line)));
   let reply = '';

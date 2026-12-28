@@ -28,10 +28,27 @@ describe('atalhos globais', () => {
     assert.equal(matchShortcut(key({ key: 'g', code: 'KeyG', ctrl: true }), false), null);
   });
 
+  it('Ctrl+Shift+B abre a barra lateral; Ctrl+B continua do shell (tmux, readline)', () => {
+    assert.deepEqual(matchShortcut(key({ key: 'B', code: 'KeyB', ctrl: true, shift: true }), true), { kind: 'sidebar' });
+    assert.equal(matchShortcut(key({ key: 'b', code: 'KeyB', ctrl: true }), true), null);
+  });
+
+  it('Ctrl+Shift+D divide a aba; Ctrl+D continua do shell', () => {
+    assert.deepEqual(matchShortcut(key({ key: 'D', code: 'KeyD', ctrl: true, shift: true }), true), { kind: 'split-tab' });
+    assert.deepEqual(matchShortcut(key({ key: 'E', code: 'KeyE', ctrl: true, shift: true }), true), { kind: 'open-doc' });
+    assert.equal(matchShortcut(key({ key: 'd', code: 'KeyD', ctrl: true }), true), null);
+  });
+
   it('Ctrl+T so fora do terminal; Ctrl+Shift+T sempre', () => {
     assert.deepEqual(matchShortcut(key({ key: 't', code: 'KeyT', ctrl: true }), false), { kind: 'new-terminal' });
     assert.equal(matchShortcut(key({ key: 't', code: 'KeyT', ctrl: true }), true), null);
     assert.deepEqual(matchShortcut(key({ key: 'T', code: 'KeyT', ctrl: true, shift: true }), true), { kind: 'new-terminal' });
+  });
+
+  it('Ctrl+Tab percorre as abas nos dois sentidos; Tab puro e do terminal', () => {
+    assert.deepEqual(matchShortcut(key({ key: 'Tab', code: 'Tab', ctrl: true }), true), { kind: 'focus-step', delta: 1 });
+    assert.deepEqual(matchShortcut(key({ key: 'Tab', code: 'Tab', ctrl: true, shift: true }), true), { kind: 'focus-step', delta: -1 });
+    assert.equal(matchShortcut(key({ key: 'Tab', code: 'Tab' }), true), null);
   });
 
   it('Alt+N vai ao painel N', () => {

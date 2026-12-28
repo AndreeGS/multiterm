@@ -7,22 +7,25 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal, type IMarker } from '@xterm/xterm';
 import { describeStatus, formatStatus, type WorktreeStatus } from '../../domain/git/worktree.js';
+import { isMarkdownPath } from '../../domain/docs/doc.js';
 import { quotePath, type AgentPhase } from '../../domain/terminal/agent.js';
 import { formatDuration, formatWaiting } from '../../domain/terminal/shell-integration.js';
+import { runningSubagents } from '../../domain/terminal/subagents.js';
 import type { TerminalSnapshot } from '../../domain/terminal/types.js';
 import { totalTokens, type UsageTotals } from '../../domain/usage/types.js';
 import type { CanvasRect } from '../../domain/workspace/layout.js';
-import type { ThemeId } from '../../domain/workspace/settings.js';
 import type { MultiTermApi } from '../../shared/contract.js';
 import { shortenPath } from '../paths.js';
 import { matchShortcut } from '../shortcuts.js';
-import { MIN_CONTRAST, SEARCH_DECORATIONS, TERMINAL_THEMES, type Appearance } from '../theme.js';
+import { terminalLook, type Appearance, type TerminalLook } from '../theme.js';
+import { cleanHistory, historySeparator } from '../../domain/terminal/history.js';
 import { openColorMenu, paneColorVar } from './color-menu.js';
 import { openContextMenu } from './context-menu.js';
 import { openConfirm } from './dialogs.js';
 import { permissionCard } from './permission-card.js';
 import { beginRename, button, DRAG_END_EVENT, el, isDragging, type Panel } from './panel.js';
-import { formatTokens, money } from './usage-bar.js';
+import { markdownLinks } from './md-links.js';
+import { formatTokens, money } from './usage-view.js';
 
 export const STATUS_LABEL: Record<TerminalSnapshot['status'], string> = {
   starting: 'iniciando',
@@ -36,6 +39,7 @@ export const STATUS_LABEL: Record<TerminalSnapshot['status'], string> = {
 export const AGENT_LABEL: Record<AgentPhase, string> = {
   working: 'Claude trabalhando',
   waiting: 'Claude aguardando voce',
+  delegating: 'Claude aguardando subagentes',
   permission: 'Claude pedindo permissao',
 };
 
@@ -43,6 +47,7 @@ export const AGENT_LABEL: Record<AgentPhase, string> = {
 const AGENT_DOT: Record<AgentPhase, TerminalSnapshot['status']> = {
   working: 'running',
   waiting: 'idle',
+  delegating: 'running',
   permission: 'idle',
 };
 
@@ -83,6 +88,10 @@ export interface PaneCallbacks {
   onOpenEditor(id: string): void;
   /** Abre outro terminal igual a este, no diretorio em que ele esta. */
   onDuplicate(id: string): void;
+  /** Clicou num caminho de `.md` impresso no terminal. */
+  onOpenDoc(id: string, path: string): void;
+  /** Listar os `.md` do projeto deste terminal. */
+  onPickDoc(id: string): void;
 }
 
 /** Focar o terminal pede o status do worktree, mas no maximo uma vez neste intervalo. */
@@ -140,7 +149,7 @@ export class TerminalPane implements Panel {
   private webgl: WebglAddon | null = null;
   /** O contexto foi perdido (GPU resetada): nao tenta de novo neste terminal. */
   private webglLost = false;
-  private theme: ThemeId;
+  private look: TerminalLook;
   private visible = false;
   private webglReleaseTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly visibility: IntersectionObserver;
@@ -162,9 +171,9 @@ export class TerminalPane implements Panel {
     this.snapshot = snapshot;
     this.rect = rect;
     this.fontSize = appearance.fontSize;
-    this.theme = appearance.theme;
+    this.look = terminalLook(appearance);
 
-    this.element = el('div', 'pane');
+    this.element = el('div', 'pane terminal');
     this.element.dataset.id = snapshot.id;
 
     const header = (this.header = el('div', 'pane-header'));
@@ -181,6 +190,7 @@ export class TerminalPane implements Panel {
     this.maximizeBtn = button('⤢', 'Maximizar / restaurar', () =>
       this.callbacks.onMaximize(this.id),
     );
+    this.maximizeBtn.classList.add('maximize-btn');
     this.colorBtn = button('●', 'Cor do terminal', () => void this.pickColor());
     this.colorBtn.classList.add('color-btn');
     actions.append(
@@ -239,15 +249,18 @@ export class TerminalPane implements Panel {
       scrollback: appearance.scrollback,
       // A largura Unicode 11 (abaixo) e API proposta do xterm.
       allowProposedApi: true,
-      theme: TERMINAL_THEMES[appearance.theme],
-      minimumContrastRatio: MIN_CONTRAST[appearance.theme],
+      theme: this.look.theme,
+      minimumContrastRatio: this.look.minContrast,
+      allowTransparency: this.look.transparent,
       // Links OSC 8 (hyperlinks que o programa imprime). Sem isto o xterm faz
       // window.open() sem URL e nada abre.
-      linkHandler: { activate: (_event, uri) => this.api.openExternal(uri) },
+      // `file://` so abre documento; o resto o main filtra (http, https e mailto).
+      linkHandler: { allowNonHttpProtocols: true, activate: (_event, uri) => this.openLink(uri) },
     });
     this.term.loadAddon(this.fit);
     // URLs soltas no texto: o handler padrao tambem abriria uma janela vazia.
     this.term.loadAddon(new WebLinksAddon((_event, uri) => this.api.openExternal(uri)));
+    this.term.registerLinkProvider(markdownLinks(this.term, (path) => this.callbacks.onOpenDoc(this.id, path)));
     this.term.loadAddon(this.search);
     this.term.loadAddon(this.serializer);
     this.search.onDidChangeResults(({ resultIndex, resultCount }) => {
@@ -468,10 +481,18 @@ export class TerminalPane implements Panel {
   }
 
   setAppearance(appearance: Appearance): void {
-    const themeChanged = appearance.theme !== this.theme;
-    this.theme = appearance.theme;
-    this.term.options.theme = TERMINAL_THEMES[appearance.theme];
-    this.term.options.minimumContrastRatio = MIN_CONTRAST[appearance.theme];
+    const previous = this.look;
+    this.look = terminalLook(appearance);
+    const themeChanged = previous !== this.look;
+    if (previous.transparent !== this.look.transparent) {
+      this.term.options.allowTransparency = this.look.transparent;
+      // O renderizador da GPU decide a transparencia ao nascer.
+      const webgl = this.webgl !== null;
+      this.disposeWebgl();
+      if (webgl) this.loadWebgl();
+    }
+    this.term.options.theme = this.look.theme;
+    this.term.options.minimumContrastRatio = this.look.minContrast;
     this.term.options.cursorStyle = appearance.cursorStyle;
     this.term.options.cursorBlink = appearance.cursorBlink;
     this.term.options.scrollback = appearance.scrollback;
@@ -677,7 +698,12 @@ export class TerminalPane implements Panel {
     if (this.early) return null; // ainda hidratando: o buffer nao esta completo
     this.historyDirty = false;
     try {
-      return this.serializer.serialize({ scrollback: Math.min(this.term.options.scrollback ?? 0, SAVED_HISTORY_LINES) });
+      return this.serializer.serialize({
+        scrollback: Math.min(this.term.options.scrollback ?? 0, SAVED_HISTORY_LINES),
+        // Tela e modos do programa aberto agora: ele nao volta com o historico (ver `cleanHistory`).
+        excludeAltBuffer: true,
+        excludeModes: true,
+      });
     } catch {
       return null;
     }
@@ -717,13 +743,14 @@ export class TerminalPane implements Panel {
   private async hydrate(): Promise<void> {
     // Terminal restaurado: o que estava na tela antes de fechar o app vem
     // primeiro, separado do shell novo por uma linha.
-    const [history, replay] = await Promise.all([
+    const [saved, replay] = await Promise.all([
       this.api.takeScrollback(this.id),
       this.api.replayTerminal(this.id),
     ]);
+    const history = saved ? cleanHistory(saved) : '';
     if (history) {
       this.term.write(history);
-      this.term.write(`\x1b[0m\r\n\x1b[2m── sessao anterior, restaurada em ${new Date().toLocaleString()} ──\x1b[0m\r\n`);
+      this.term.write(historySeparator(new Date().toLocaleString()));
       this.historyDirty = true;
     }
     if (replay.data) this.term.write(replay.data);
@@ -759,7 +786,7 @@ export class TerminalPane implements Panel {
       this.searchCount.textContent = '';
       return;
     }
-    const options = { incremental, decorations: SEARCH_DECORATIONS[this.theme] };
+    const options = { incremental, decorations: this.look.search };
     if (backwards) this.search.findPrevious(query, options);
     else this.search.findNext(query, options);
   }
@@ -793,10 +820,21 @@ export class TerminalPane implements Panel {
       null,
       ...(this.snapshot.worktree ? [{ label: 'Ver diff do worktree', run: () => this.callbacks.onShowDiff(this.id) }] : []),
       { label: 'Abrir no editor', run: () => this.callbacks.onOpenEditor(this.id) },
+      { label: 'Documentos do projeto…', hint: 'Ctrl+Shift+E', run: () => this.callbacks.onPickDoc(this.id) },
       { label: 'Duplicar terminal', run: () => this.callbacks.onDuplicate(this.id) },
       null,
       { label: 'Fechar terminal', hint: 'Ctrl+Shift+W', danger: true, run: () => this.callbacks.onClose(this.id) },
     ]);
+  }
+
+  private openLink(uri: string): void {
+    if (!uri.startsWith('file://')) return this.api.openExternal(uri);
+    try {
+      const path = decodeURIComponent(new URL(uri).pathname);
+      if (isMarkdownPath(path)) this.callbacks.onOpenDoc(this.id, path);
+    } catch {
+      // endereco malformado: nada a abrir
+    }
   }
 
   rename(): void {
@@ -850,6 +888,10 @@ export function dotStatus(snapshot: TerminalSnapshot): TerminalSnapshot['status'
 /** `Claude aguardando voce`, `executando`, `finalizado (codigo 1)`... */
 export function stateLabel(snapshot: TerminalSnapshot): string {
   const { agent, status, exitCode } = snapshot;
+  const running = runningSubagents(snapshot.subagents);
+  if (agent?.phase === 'delegating' && running > 0) {
+    return `Claude aguardando ${running} ${running === 1 ? 'subagente' : 'subagentes'}`;
+  }
   return (agent ? AGENT_LABEL[agent.phase] : STATUS_LABEL[status]) + (exitCode !== null ? ` (codigo ${exitCode})` : '');
 }
 

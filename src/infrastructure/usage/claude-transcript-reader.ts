@@ -1,18 +1,13 @@
-import { createReadStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { priceOf } from '../../domain/usage/pricing.js';
 import { dayKeyFromDate, parseUsageLine } from '../../domain/usage/transcript.js';
 import { addTotals, emptyTotals, type UsageTotals } from '../../domain/usage/types.js';
 import { claudeProjectsDir } from './claude-paths.js';
+import { readNewLines, type FileCursor } from './jsonl-tail.js';
 
 /** Totais de um dia (chave local YYYY-MM-DD), por modelo. */
 export type DailyUsage = Map<string, Map<string, UsageTotals>>;
-
-interface FileCursor {
-  /** Byte lido ate agora; transcricoes so crescem no fim. */
-  offset: number;
-}
 
 const DAYS_KEPT = 8;
 
@@ -69,7 +64,7 @@ export class ClaudeTranscriptReader {
         const cursor = this.cursors.get(file) ?? { offset: 0 };
         if (info.size < cursor.offset) cursor.offset = 0; // arquivo rotacionado
         if (info.size === cursor.offset) continue;
-        await this.ingest(file, cursor, info.size);
+        await readNewLines(file, cursor, info.size, USAGE_MARK, (line) => this.accept(line, file));
         this.cursors.set(file, cursor);
       } catch {
         // arquivo removido ou ilegivel entre o listar e o ler
@@ -97,28 +92,6 @@ export class ClaudeTranscriptReader {
     };
     await walk(this.projectsDir, 0);
     return found;
-  }
-
-  /**
-   * Le do ponto onde parou ate o fim, mas so avanca o cursor ate a ultima
-   * quebra de linha: uma linha ainda sendo escrita fica para a proxima passada
-   * em vez de ser descartada como JSON quebrado.
-   */
-  private async ingest(file: string, cursor: FileCursor, size: number): Promise<void> {
-    const stream = createReadStream(file, { start: cursor.offset, end: size - 1 });
-    let pending: Buffer = Buffer.alloc(0);
-    for await (const chunk of stream as AsyncIterable<Buffer>) {
-      pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
-      let newline = pending.indexOf(NEWLINE);
-      while (newline >= 0) {
-        cursor.offset += newline + 1;
-        // So linhas com `usage` interessam; o resto (tool results de varios MB)
-        // nem vira string nem passa pelo JSON.parse.
-        if (pending.subarray(0, newline).includes(USAGE_MARK)) this.accept(pending.toString('utf8', 0, newline), file);
-        pending = pending.subarray(newline + 1);
-        newline = pending.indexOf(NEWLINE);
-      }
-    }
   }
 
   private accept(line: string, file: string): void {
@@ -156,5 +129,4 @@ export class ClaudeTranscriptReader {
   }
 }
 
-const NEWLINE = 0x0a;
 const USAGE_MARK = Buffer.from('"usage"');

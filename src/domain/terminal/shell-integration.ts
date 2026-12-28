@@ -78,6 +78,13 @@ export function formatWaiting(ms: number): string | null {
   return `ha ${Math.floor(minutes / 60)} h`;
 }
 
+/** "agora", "ha 5 min", "ha 3 h", "ha 12 dias". */
+export function formatAge(ms: number): string {
+  const days = Math.floor(ms / 86_400_000);
+  if (days >= 1) return days === 1 ? 'ha 1 dia' : `ha ${days} dias`;
+  return formatWaiting(ms) ?? 'agora';
+}
+
 /**
  * Diretorio de um OSC 7 (`file://host/caminho`, com `%XX`). So vale se o host
  * for esta maquina (ou vazio/localhost): dentro de um `ssh`, o shell remoto

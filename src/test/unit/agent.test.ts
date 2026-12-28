@@ -45,6 +45,15 @@ describe('parseAgentEvent', () => {
     assert.equal(parseAgentEvent({ event: 'Notification', message: 'Claude is waiting for your input' }), null);
   });
 
+  it('subagentes: inicio, fim e os que rodam no Stop', () => {
+    assert.deepEqual(parseAgentEvent({ event: 'SubagentStart', agentId: 'a1', agentType: 'Explore' }),
+      { kind: 'subagent-start', sessionId: null, message: null, subagent: { id: 'a1', type: 'Explore', description: null } });
+    assert.equal(parseAgentEvent({ event: 'SubagentStop', agentId: '../x' }), null);
+    assert.equal(parseAgentEvent({ event: 'SubagentStop' }), null);
+    assert.deepEqual(parseAgentEvent({ event: 'Stop', subagents: [{ id: 'a1', type: 'Explore', description: 'ler' }, null, { id: 1 }] })?.running,
+      [{ id: 'a1', type: 'Explore', description: 'ler' }]);
+  });
+
   it('descarta o resto e limpa o texto', () => {
     assert.equal(parseAgentEvent({ event: 'PreToolUse' }), null);
     assert.equal(parseAgentEvent(null), null);
@@ -64,8 +73,18 @@ describe('hooks no comando', () => {
 
   it('settings tem um hook por evento, com o comando dado', () => {
     const settings = hookSettings('run') as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
-    assert.deepEqual(Object.keys(settings.hooks).sort(), ['Notification', 'PermissionRequest', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+    assert.deepEqual(Object.keys(settings.hooks).sort(), ['Notification', 'PermissionRequest', 'PostToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'SubagentStart', 'SubagentStop', 'UserPromptSubmit']);
     assert.equal(settings.hooks.Stop?.[0]?.hooks[0]?.command, 'run');
+  });
+
+  it('documento criado pelo agente: so .md, e so arquivo novo', () => {
+    const base = { event: 'PostToolUse', path: '/p/docs/spec.md', created: true };
+    assert.equal(parseAgentEvent(base)?.kind, 'document');
+    assert.equal(parseAgentEvent(base)?.path, '/p/docs/spec.md');
+    assert.equal(parseAgentEvent({ ...base, created: false }), null);
+    assert.equal(parseAgentEvent({ ...base, path: '/p/a.ts' }), null);
+    assert.equal(parseAgentEvent({ event: 'PostToolUse' }), null);
+    assert.equal((hookSettings('run') as { hooks: Record<string, Array<{ matcher?: string }>> }).hooks.PostToolUse?.[0]?.matcher, 'Write');
   });
 
   it('shellQuote', () => {
@@ -341,6 +360,103 @@ describe('TerminalSession com hooks', () => {
     assert.equal(last().needsAttention, false);
   });
 
+  const child = (id: string): Pick<AgentEvent, 'subagent'> => ({ subagent: { id, type: 'Explore', description: null } });
+  const running = (...ids: string[]): Partial<AgentEvent> =>
+    ({ running: ids.map((id) => ({ id, type: 'Explore', description: `tarefa ${id}` })) });
+
+  it('parou com subagentes rodando: nao avisa nem conta a volta; so o ultimo Stop conta', () => {
+    const s = session();
+    s.agentEvent(event('prompt'));
+    s.agentEvent(event('subagent-start', child('a')));
+    s.agentEvent(event('subagent-start', child('b')));
+    s.agentEvent(event('stop', running('a', 'b')));
+    assert.deepEqual(last().agent, { phase: 'delegating', turns: 0 });
+    assert.equal(last().needsAttention, false);
+    assert.equal(last().subagents[0]!.description, 'tarefa a');
+    // Um termina: o Claude retoma e para de novo, com o outro ainda rodando.
+    s.agentEvent(event('subagent-stop', child('a')));
+    s.agentEvent(event('prompt'));
+    assert.equal(last().agent?.phase, 'working');
+    s.agentEvent(event('stop', running('b')));
+    assert.deepEqual(last().agent, { phase: 'delegating', turns: 0 });
+    s.agentEvent(event('subagent-stop', child('b')));
+    s.agentEvent(event('prompt'));
+    s.agentEvent(event('stop', running()));
+    // Outro subagente terminado ainda por entregar: o Claude retoma logo; e uma volta so.
+    mock.timers.tick(1000);
+    s.agentEvent(event('prompt'));
+    mock.timers.tick(5000);
+    assert.deepEqual(last().agent, { phase: 'working', turns: 0 });
+    s.agentEvent(event('stop', running()));
+    assert.equal(last().needsAttention, false);
+    mock.timers.tick(2000);
+    assert.deepEqual(last().agent, { phase: 'waiting', turns: 1 });
+    assert.equal(last().needsAttention, true);
+    mock.timers.tick(60_000);
+    assert.equal(last().agent?.turns, 1);
+  });
+
+  it('subagente morto sem hook: o arquivo diz que terminou, e a volta acaba se o Claude nao retomar', () => {
+    const s = session();
+    s.agentEvent(event('prompt'));
+    s.agentEvent(event('subagent-start', child('a')));
+    s.agentEvent(event('stop', running('a')));
+    s.setSubagentDetails(new Map([['a', { description: null, parentId: null, tokens: 10, finished: true }]]));
+    assert.equal(last().agent?.phase, 'delegating');
+    mock.timers.tick(15_000);
+    assert.deepEqual(last().agent, { phase: 'waiting', turns: 1 });
+    assert.equal(last().needsAttention, true);
+  });
+
+  it('Stop sem a lista (Claude antigo) usa os hooks; lista vazia encerra quem sobrou', () => {
+    const s = session();
+    s.agentEvent(event('subagent-stop', child('x')));
+    assert.equal(s.snapshot().subagents.length, 0);
+    s.agentEvent(event('prompt'));
+    s.agentEvent(event('subagent-start', child('a')));
+    s.agentEvent(event('stop'));
+    assert.equal(last().agent?.phase, 'delegating');
+    s.agentEvent(event('stop', running()));
+    mock.timers.tick(2000);
+    assert.equal(last().agent?.phase, 'waiting');
+    assert.notEqual(last().subagents[0]!.endedAt, null);
+  });
+
+  it('pedido de um subagente sobrevive ao Claude retomar e parar', () => {
+    const s = session();
+    s.agentEvent(event('prompt'));
+    s.agentEvent(event('subagent-start', child('a')));
+    s.agentEvent(event('subagent-start', child('b')));
+    s.agentEvent(event('stop', running('a', 'b')));
+    s.agentEvent({ ...ask('k1'), ...child('a') });
+    s.agentEvent(event('subagent-stop', child('b')));
+    s.agentEvent(event('prompt'));
+    s.agentEvent(event('stop', running('a')));
+    assert.equal(last().pendingPermission?.id, 'k1');
+    assert.equal(last().agent?.phase, 'permission');
+    assert.equal(last().needsAttention, true);
+    assert.deepEqual(released, []);
+    s.answerPermission('k1', 'allow');
+    assert.equal(last().agent?.phase, 'delegating');
+    assert.equal(last().needsAttention, false);
+    // Outro pedido, e o subagente sai sem resposta: o hook e solto.
+    s.agentEvent({ ...ask('k2'), ...child('a') });
+    s.agentEvent(event('subagent-stop', child('a')));
+    assert.deepEqual(released, ['k2']);
+    assert.equal(last().agent?.phase, 'delegating');
+  });
+
+  it('conversa nova ou agente encerrado esquecem os subagentes', () => {
+    const s = session();
+    s.agentEvent(event('prompt'));
+    s.agentEvent(event('subagent-start', child('a')));
+    s.agentEvent(event('start', { sessionId: OTHER }));
+    assert.deepEqual(last().subagents, []);
+    s.agentEvent(event('subagent-start', child('a')));
+    s.agentEvent(event('end'));
+    assert.deepEqual(last().subagents, []);
+  });
+
   it('a conversa segue o /clear (e o restart retoma a nova)', () => {
     const s = session();
     s.agentEvent(event('start', { sessionId: OTHER }));
@@ -380,7 +496,7 @@ describe('painel de agentes', () => {
     info: {
       id, name: id, cwd: '/', shell: 'bash', command: null, color: null, claudeSession: null, worktree: null,
       workspaceId: 'w', status: 'idle', exitCode: null, createdAt: 0, needsAttention: false, notice: null,
-      attentionSince: null, agent: null, foreground: null, lastCommand: null, pendingPermission: null, ...extra,
+      attentionSince: null, agent: null, subagents: [], foreground: null, lastCommand: null, pendingPermission: null, ...extra,
     },
   });
 

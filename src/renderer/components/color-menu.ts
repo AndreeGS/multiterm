@@ -8,14 +8,15 @@ export function paneColorVar(color: PaneColor): string {
 
 /**
  * Fileira de bolinhas: "sem cor" e uma por cor. Marca a atual e chama
- * `onPick` ao clicar. Usada no dialogo de novo terminal e no menu de cor.
+ * `onPick` ao clicar. `required` tira o "sem cor". Usada no dialogo de novo terminal e no menu de cor.
  */
 export function colorSwatches(
   current: PaneColor | null,
   onPick: (color: PaneColor | null) => void,
+  required = false,
 ): HTMLElement {
   const row = el('div', 'swatches');
-  const options: Array<PaneColor | null> = [null, ...PANE_COLORS];
+  const options: Array<PaneColor | null> = required ? [...PANE_COLORS] : [null, ...PANE_COLORS];
   const buttons = options.map((color) => {
     const swatch = el('button', 'swatch');
     swatch.type = 'button';
@@ -38,7 +39,11 @@ export function colorSwatches(
  * Menu flutuante de cores, logo abaixo de `anchor`. Resolve com a cor
  * escolhida (`null` = sem cor) ou `undefined` se fechar sem escolher.
  */
-export function openColorMenu(anchor: HTMLElement, current: PaneColor | null): Promise<PaneColor | null | undefined> {
+export function openColorMenu(
+  anchor: HTMLElement,
+  current: PaneColor | null,
+  required = false,
+): Promise<PaneColor | null | undefined> {
   return new Promise((resolve) => {
     let done = false;
     const close = (result: PaneColor | null | undefined) => {
@@ -50,7 +55,7 @@ export function openColorMenu(anchor: HTMLElement, current: PaneColor | null): P
       resolve(result);
     };
     const menu = el('div', 'color-menu');
-    menu.append(colorSwatches(current, (color) => close(color)));
+    menu.append(colorSwatches(current, (color) => close(color), required));
     document.body.append(menu);
 
     const box = anchor.getBoundingClientRect();

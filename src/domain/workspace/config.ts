@@ -1,7 +1,8 @@
 import { cleanCommand, parseSessionId } from '../terminal/command.js';
-import { isLayout, parseCanvasRect, parseCanvasView, type CanvasRect } from './layout.js';
+import { isGridLayout, isLayout, parseCanvasRect, parseCanvasView, TABS_LAYOUT, type CanvasRect } from './layout.js';
 import { parseWorktreeInfo, type WorktreeInfo } from '../git/worktree.js';
 import { parsePaneColor, type PaneColor } from './colors.js';
+import { emptyPaneTabs, parsePaneTabs, type PaneTabs } from './pane-tabs.js';
 import { defaultSettings, parseSettings, type Settings } from './settings.js';
 import { parseTemplates, type TerminalTemplate } from './template.js';
 import {
@@ -91,6 +92,13 @@ export interface AppConfig {
   settings: Settings;
   /** Terminais prontos para abrir com um clique. */
   templates: TerminalTemplate[];
+  /**
+   * O config ja conhece as abas. Um de antes delas tem as grades trocadas por
+   * abas, uma vez so; o que voce escolher depois fica.
+   */
+  tabs: true;
+  /** Ordem das abas e quais estao divididas. */
+  paneTabs: PaneTabs;
 }
 
 export const MAX_RECENT_DIRS = 12;
@@ -106,6 +114,8 @@ export function defaultConfig(): AppConfig {
     terminals: [],
     settings: defaultSettings(),
     templates: [],
+    tabs: true,
+    paneTabs: emptyPaneTabs(),
   };
 }
 
@@ -125,6 +135,9 @@ export function parseConfig(raw: unknown): AppConfig {
   }
 
   base.workspaces = parseWorkspaces(input);
+  if (input.tabs !== true) {
+    base.workspaces = base.workspaces.map((w) => (isGridLayout(w.layout) ? { ...w, layout: TABS_LAYOUT } : w));
+  }
   base.activeWorkspace = base.workspaces.some((w) => w.id === input.activeWorkspace)
     ? (input.activeWorkspace as string)
     : base.workspaces[0]!.id;
@@ -150,6 +163,7 @@ export function parseConfig(raw: unknown): AppConfig {
 
   base.settings = parseSettings(input.settings);
   base.templates = parseTemplates(input.templates);
+  base.paneTabs = parsePaneTabs(input.paneTabs);
 
   return base;
 }
@@ -200,7 +214,7 @@ function parseWorkspaces(input: Record<string, unknown>): Workspace[] {
   const seen = new Set<string>();
   const workspaces: Workspace[] = [];
   for (const raw of Array.isArray(input.workspaces) ? input.workspaces : []) {
-    const workspace = parseWorkspace(raw);
+    const workspace = parseWorkspace(raw, workspaces.map((w) => w.color));
     if (!workspace || seen.has(workspace.id)) continue;
     seen.add(workspace.id);
     workspaces.push(workspace);

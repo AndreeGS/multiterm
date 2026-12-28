@@ -1,3 +1,5 @@
+import { buildPalette, COLOR_PRESETS, contrast, NO_COLORS, type CustomColors } from '../../domain/workspace/palette.js';
+import { PANEL_OPACITY, PHOTO_BLUR, PHOTO_OPACITY, type PhotoSettings } from '../../domain/workspace/photo.js';
 import { trapFocus } from './modal.js';
 
 import {
@@ -25,6 +27,23 @@ const THEME_LABELS: Record<ThemeId, { name: string; hint: string }> = {
   paper: { name: 'Papel pardo', hint: 'Bege claro, tom de papel kraft' },
 };
 
+const COLOR_LABELS: Record<keyof CustomColors, string> = {
+  accent: 'Destaque',
+  background: 'Fundo',
+  panel: 'Paineis e terminais',
+  text: 'Texto',
+};
+/** Abaixo disto (WCAG AA) o texto cansa de ler. */
+const READABLE = 4.5;
+
+export interface SettingsContext {
+  readonly canUpdate: boolean;
+  /** Consumo do Claude; o App mantem atualizado. */
+  readonly usage: HTMLElement;
+  /** Abre o seletor de imagem; o nome da copia, ou `null` se cancelou. */
+  pickPhoto(): Promise<string | null>;
+}
+
 /**
  * Configuracoes de aparencia. Cada mudanca e aplicada na hora via `onChange`
  * (que tambem persiste), entao nao ha "salvar": fechar mantem o que esta na tela.
@@ -32,21 +51,38 @@ const THEME_LABELS: Record<ThemeId, { name: string; hint: string }> = {
 export function openSettingsDialog(
   current: Settings,
   onChange: (settings: Settings) => void,
-  canUpdate = false,
+  { canUpdate, usage, pickPhoto }: SettingsContext,
 ): Promise<void> {
   return new Promise((resolve) => {
     let settings = current;
 
     const overlay = document.createElement('div');
-    overlay.className = 'overlay';
+    overlay.className = 'overlay settings-overlay';
 
     const modal = document.createElement('div');
     modal.className = 'modal settings';
     modal.innerHTML = `
       <h2>Configuracoes</h2>
+      <section id="usage">
+        <div class="settings-label">Consumo do Claude Code</div>
+      </section>
       <section>
         <div class="settings-label">Tema</div>
         <div class="theme-options" id="themes"></div>
+        <div class="preset-options" id="presets"></div>
+      </section>
+      <section>
+        <div class="settings-label">Suas cores</div>
+        <div class="color-fields" id="colors"></div>
+        <div class="settings-hint" id="colors-hint"></div>
+      </section>
+      <section>
+        <div class="settings-label">Foto de fundo</div>
+        <div class="photo-row">
+          <button type="button" id="photo-pick"></button>
+          <button type="button" id="photo-remove">Remover</button>
+        </div>
+        <div class="slider-rows" id="photo-sliders"></div>
       </section>
       <section>
         <div class="settings-label">Fonte dos terminais e notas</div>
@@ -96,6 +132,13 @@ export function openSettingsDialog(
         <div class="settings-hint" id="updates-hint"></div>
       </section>
       <section>
+        <div class="settings-label">Documentos</div>
+        <label class="check-row">
+          <input type="checkbox" id="written-docs" />
+          Abrir numa aba o .md que o Claude criar no projeto
+        </label>
+      </section>
+      <section>
         <label class="settings-label" for="editor">Editor ("Abrir no editor")</label>
         <input type="text" id="editor" spellcheck="false" placeholder="${DEFAULT_EDITOR}" />
         <div class="settings-hint">Programa e argumentos (ex.: <code>code</code>, <code>cursor</code>, <code>subl -n</code>); o diretorio do terminal vai no fim.</div>
@@ -105,6 +148,8 @@ export function openSettingsDialog(
         <span class="spacer"></span>
         <button type="button" id="close" class="primary">Fechar</button>
       </div>`;
+
+    modal.querySelector<HTMLElement>('#usage')!.append(usage);
 
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
@@ -162,10 +207,81 @@ export function openSettingsDialog(
         <span class="theme-swatch"><span></span><span></span><span></span></span>
         <span class="theme-name">${THEME_LABELS[theme].name}</span>
         <span class="theme-hint">${THEME_LABELS[theme].hint}</span>`;
-      btn.addEventListener('click', () => update({ theme }));
+      btn.addEventListener('click', () => update({ theme, colors: NO_COLORS }));
       themeButtons.set(theme, btn);
       themesBox.appendChild(btn);
     }
+
+    const presetButtons = COLOR_PRESETS.map(({ name, colors }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'preset-option';
+      const swatch = document.createElement('span');
+      swatch.className = 'preset-swatch';
+      swatch.style.background = `linear-gradient(90deg, ${colors.background} 0 34%, ${colors.panel} 34% 67%, ${colors.accent} 67%)`;
+      btn.append(swatch, name);
+      btn.addEventListener('click', () => update({ colors }));
+      modal.querySelector('#presets')!.append(btn);
+      return { btn, colors };
+    });
+
+    const colorFields = (Object.keys(COLOR_LABELS) as Array<keyof CustomColors>).map((key) => {
+      const row = document.createElement('div');
+      row.className = 'color-field';
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'color';
+      label.append(input, COLOR_LABELS[key]);
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.textContent = '↺';
+      reset.title = `${COLOR_LABELS[key]}: voltar a cor do tema`;
+      reset.setAttribute('aria-label', reset.title);
+      input.addEventListener('input', () => update({ colors: { ...settings.colors, [key]: input.value } }));
+      reset.addEventListener('click', () => update({ colors: { ...settings.colors, [key]: null } }));
+      row.append(label, reset);
+      modal.querySelector('#colors')!.append(row);
+      return { key, input, reset };
+    });
+    const colorsHint = modal.querySelector<HTMLElement>('#colors-hint')!;
+
+    const photoPick = modal.querySelector<HTMLButtonElement>('#photo-pick')!;
+    const photoRemove = modal.querySelector<HTMLButtonElement>('#photo-remove')!;
+    const photoSliders = modal.querySelector<HTMLElement>('#photo-sliders')!;
+    const updatePhoto = (patch: Partial<PhotoSettings>) => update({ photo: { ...settings.photo, ...patch } });
+    photoPick.addEventListener('click', () => void pickPhoto().then((file) => {
+      if (file) updatePhoto({ file });
+    }));
+    photoRemove.addEventListener('click', () => updatePhoto({ file: null }));
+    const sliders = [
+      { key: 'opacity', label: 'Opacidade da foto', range: PHOTO_OPACITY, step: 0.05, show: percent },
+      { key: 'panelOpacity', label: 'Opacidade dos paineis', range: PANEL_OPACITY, step: 0.05, show: percent },
+      { key: 'blur', label: 'Desfoque', range: PHOTO_BLUR, step: 1, show: (value: number) => `${value}px` },
+    ] as const;
+    const photoInputs = sliders.map(({ key, label, range, step, show }) => {
+      const row = document.createElement('label');
+      row.className = 'slider-row';
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.id = `photo-${key}`;
+      input.min = String(range.min);
+      input.max = String(range.max);
+      input.step = String(step);
+      const value = document.createElement('span');
+      value.className = 'font-value';
+      const text = document.createElement('span');
+      text.textContent = label;
+      row.append(text, input, value);
+      input.addEventListener('input', () => updatePhoto({ [key]: Number(input.value) }));
+      photoSliders.append(row);
+      return () => {
+        input.value = String(settings.photo[key]);
+        value.textContent = show(settings.photo[key]);
+      };
+    });
+
+    const writtenDocs = modal.querySelector<HTMLInputElement>('#written-docs')!;
+    writtenDocs.addEventListener('change', () => update({ openWrittenDocs: writtenDocs.checked }));
 
     const scaleButtons = new Map<number, HTMLButtonElement>();
     for (const scale of UI_SCALES) {
@@ -178,7 +294,24 @@ export function openSettingsDialog(
     }
 
     const render = () => {
-      for (const [theme, btn] of themeButtons) btn.classList.toggle('active', theme === settings.theme);
+      const palette = buildPalette(settings.theme, settings.colors);
+      for (const [theme, btn] of themeButtons) btn.classList.toggle('active', theme === settings.theme && !palette.custom);
+      for (const { btn, colors } of presetButtons) btn.classList.toggle('active', sameColors(colors, settings.colors));
+      for (const { key, input, reset } of colorFields) {
+        input.value = palette.colors[key];
+        reset.disabled = settings.colors[key] === null;
+      }
+      const ratio = contrast(palette.colors.text, palette.colors.panel);
+      colorsHint.classList.toggle('warning', ratio < READABLE);
+      colorsHint.textContent = ratio < READABLE
+        ? `Pouco contraste entre texto e paineis (${ratio.toFixed(1)}:1; o confortavel e a partir de 4,5:1).`.replace(/(\d)\.(\d:1;)/, '$1,$2')
+        : 'Bordas e realces acompanham as cores escolhidas.';
+      const hasPhoto = settings.photo.file !== null;
+      photoPick.textContent = hasPhoto ? 'Trocar foto…' : 'Escolher foto…';
+      photoRemove.hidden = !hasPhoto;
+      photoSliders.hidden = !hasPhoto;
+      for (const renderInput of photoInputs) renderInput();
+      writtenDocs.checked = settings.openWrittenDocs;
       for (const [scale, btn] of scaleButtons) btn.classList.toggle('active', scale === settings.uiScale);
       fontInput.value = String(settings.fontSize);
       fontValue.textContent = `${settings.fontSize}px`;
@@ -208,8 +341,13 @@ export function openSettingsDialog(
     fontInput.addEventListener('input', () => update({ fontSize: Number(fontInput.value) }));
     modal.querySelector('#font-dec')!.addEventListener('click', () => update({ fontSize: settings.fontSize - 1 }));
     modal.querySelector('#font-inc')!.addEventListener('click', () => update({ fontSize: settings.fontSize + 1 }));
-    // O painel de agentes aberto e escolha de layout, nao de aparencia: fica.
-    modal.querySelector('#reset')!.addEventListener('click', () => update({ ...defaultSettings(), agentsPanel: settings.agentsPanel }));
+    // Paineis laterais abertos sao escolha de layout, nao de aparencia: ficam.
+    modal.querySelector('#reset')!.addEventListener('click', () => update({
+      ...defaultSettings(),
+      agentsPanel: settings.agentsPanel,
+      sidebar: settings.sidebar,
+      collapsedWorkspaces: settings.collapsedWorkspaces,
+    }));
 
     const close = () => {
       overlay.remove();
@@ -232,4 +370,12 @@ export function openSettingsDialog(
     render();
     modal.querySelector<HTMLButtonElement>('#close')!.focus();
   });
+}
+
+function percent(value: number): string {
+  return `${Math.round(value * 100)}%`;
+}
+
+function sameColors(a: CustomColors, b: CustomColors): boolean {
+  return a.accent === b.accent && a.background === b.background && a.panel === b.panel && a.text === b.text;
 }

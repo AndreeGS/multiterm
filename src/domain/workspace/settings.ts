@@ -1,3 +1,7 @@
+import { NO_COLORS, parseColors, type CustomColors } from './palette.js';
+import { NO_PHOTO, parsePhoto, type PhotoSettings } from './photo.js';
+import { MAX_WORKSPACES } from './workspace.js';
+
 /** Aparencia escolhida pelo usuario no dialogo de configuracoes. */
 
 export type ThemeId = 'dark' | 'paper';
@@ -6,6 +10,10 @@ export const THEMES: readonly ThemeId[] = ['dark', 'paper'];
 
 export interface Settings {
   theme: ThemeId;
+  /** Cores trocadas por cima do tema. */
+  colors: CustomColors;
+  /** Foto de fundo e transparencia dos paineis. */
+  photo: PhotoSettings;
   /** Fonte dos terminais e notas, em px (antes do zoom da area livre). */
   fontSize: number;
   /** Escala da interface (barra, cabecalhos, dialogos). 1 = normal. */
@@ -19,6 +27,10 @@ export interface Settings {
   editorCommand: string;
   /** Painel lateral com todos os agentes aberto. */
   agentsPanel: boolean;
+  /** Barra lateral com os workspaces e seus terminais aberta. */
+  sidebar: boolean;
+  /** Ids dos workspaces recolhidos na barra lateral (os demais ficam expandidos). */
+  collapsedWorkspaces: readonly string[];
   /** Fonte dos terminais (lista CSS de familias). */
   fontFamily: string;
   cursorStyle: CursorStyle;
@@ -27,6 +39,8 @@ export interface Settings {
   scrollback: number;
   /** Procurar versoes novas nas Releases (so no app instalado por pacote). */
   checkUpdates: boolean;
+  /** Abrir sozinho, numa aba, o `.md` que o Claude acabou de criar no projeto. */
+  openWrittenDocs: boolean;
 }
 
 export type CursorStyle = 'block' | 'bar' | 'underline';
@@ -45,16 +59,21 @@ const MAX_EDITOR_COMMAND = 200;
 export function defaultSettings(): Settings {
   return {
     theme: 'dark',
+    colors: NO_COLORS,
+    photo: NO_PHOTO,
     fontSize: 12,
     uiScale: 1,
     showLinks: true,
     editorCommand: DEFAULT_EDITOR,
     agentsPanel: false,
+    sidebar: true,
+    collapsedWorkspaces: [],
     fontFamily: DEFAULT_FONT_FAMILY,
     cursorStyle: 'block',
     cursorBlink: true,
     scrollback: 10_000,
     checkUpdates: true,
+    openWrittenDocs: true,
   };
 }
 
@@ -68,6 +87,9 @@ export function parseSettings(raw: unknown): Settings {
   if (typeof raw !== 'object' || raw === null) return base;
   const input = raw as Record<string, unknown>;
   if (isTheme(input.theme)) base.theme = input.theme;
+  base.colors = parseColors(input.colors);
+  base.photo = parsePhoto(input.photo);
+  if (typeof input.openWrittenDocs === 'boolean') base.openWrittenDocs = input.openWrittenDocs;
   if (typeof input.fontSize === 'number' && Number.isFinite(input.fontSize)) {
     base.fontSize = Math.round(Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, input.fontSize)));
   }
@@ -76,6 +98,12 @@ export function parseSettings(raw: unknown): Settings {
   }
   if (typeof input.showLinks === 'boolean') base.showLinks = input.showLinks;
   if (typeof input.agentsPanel === 'boolean') base.agentsPanel = input.agentsPanel;
+  if (typeof input.sidebar === 'boolean') base.sidebar = input.sidebar;
+  if (Array.isArray(input.collapsedWorkspaces)) {
+    base.collapsedWorkspaces = input.collapsedWorkspaces
+      .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64)
+      .slice(0, MAX_WORKSPACES);
+  }
   if (typeof input.fontFamily === 'string') base.fontFamily = cleanFontFamily(input.fontFamily);
   if (typeof input.cursorStyle === 'string' && (CURSOR_STYLES as readonly string[]).includes(input.cursorStyle)) {
     base.cursorStyle = input.cursorStyle as CursorStyle;
@@ -111,9 +139,3 @@ export function editorArgv(command: string, dir: string): [string, ...string[]] 
   const [program, ...args] = command.trim().split(/\s+/).filter(Boolean);
   return program ? [program, ...args, dir] : null;
 }
-
-/** Cor de fundo da janela antes do renderer pintar (evita um flash escuro no tema claro). */
-export const WINDOW_BACKGROUND: Record<ThemeId, string> = {
-  dark: '#0f1116',
-  paper: '#e6d9bf',
-};

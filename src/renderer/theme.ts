@@ -1,10 +1,14 @@
 import type { ISearchDecorationOptions } from '@xterm/addon-search';
 import type { ITheme } from '@xterm/xterm';
+import { buildPalette, mix, type CustomColors } from '../domain/workspace/palette.js';
+import type { PhotoSettings } from '../domain/workspace/photo.js';
 import type { CursorStyle, Settings, ThemeId } from '../domain/workspace/settings.js';
 
 /** O que um painel precisa saber para se pintar. */
 export interface Appearance {
   readonly theme: ThemeId;
+  readonly colors: CustomColors;
+  readonly photo: PhotoSettings;
   readonly fontSize: number;
   readonly fontFamily: string;
   readonly cursorStyle: CursorStyle;
@@ -16,7 +20,7 @@ export interface Appearance {
  * Cores do xterm por tema. O xterm pinta num canvas, entao nao enxerga as
  * variaveis CSS: cada tema repete aqui o fundo do painel e o texto.
  */
-export const TERMINAL_THEMES: Record<ThemeId, ITheme> = {
+const TERMINAL_THEMES: Record<ThemeId, ITheme> = {
   dark: {
     background: '#151822',
     foreground: '#d5d9e4',
@@ -53,7 +57,7 @@ export const TERMINAL_THEMES: Record<ThemeId, ITheme> = {
  * Num fundo claro, programas que pintam com cores proprias (truecolor) ainda
  * podem ficar ilegiveis; o xterm corrige o contraste do texto ate este minimo.
  */
-export const MIN_CONTRAST: Record<ThemeId, number> = {
+const MIN_CONTRAST: Record<ThemeId, number> = {
   dark: 1,
   paper: 4.5,
 };
@@ -81,9 +85,56 @@ export const SEARCH_DECORATIONS: Record<ThemeId, ISearchDecorationOptions> = {
   },
 };
 
-/** Tema e escala da interface vivem no <html>; o CSS faz o resto. */
+/** Como o xterm se pinta. O mesmo objeto enquanto nada muda: trocar de tema redesenha o terminal inteiro. */
+export interface TerminalLook {
+  readonly theme: ITheme;
+  readonly minContrast: number;
+  readonly search: ISearchDecorationOptions;
+  /** Com foto, o terminal nao pinta fundo: quem aparece e o painel translucido. */
+  readonly transparent: boolean;
+}
+
+let look: { readonly key: string; readonly value: TerminalLook } | null = null;
+
+export function terminalLook({ theme, colors: chosen, photo }: Appearance): TerminalLook {
+  const transparent = photo.file !== null;
+  const key = JSON.stringify([theme, chosen, transparent]);
+  if (look?.key === key) return look.value;
+  const { base, colors, custom } = buildPalette(theme, chosen);
+  const value: TerminalLook = {
+    theme: {
+      ...TERMINAL_THEMES[base],
+      ...(custom ? {
+        foreground: colors.text,
+        cursor: colors.accent,
+        cursorAccent: colors.panel,
+        selectionBackground: mix(colors.panel, colors.accent, 0.38),
+      } : {}),
+      background: transparent ? `${colors.panel}00` : colors.panel,
+    },
+    // Fundo escolhido a dedo, ou foto: as cores dos programas nao foram pensadas para eles.
+    minContrast: custom || transparent ? 4.5 : MIN_CONTRAST[base],
+    search: SEARCH_DECORATIONS[base],
+    transparent,
+  };
+  look = { key, value };
+  return value;
+}
+
+/** Variaveis postas por cima do tema na ultima vez: saem quando a cor volta ao padrao. */
+let applied: string[] = [];
+
+/** Tema, cores e escala da interface vivem no <html>; o CSS faz o resto. */
 export function applyDocumentSettings(settings: Settings): void {
   const root = document.documentElement;
-  root.dataset.theme = settings.theme;
+  const { base, vars } = buildPalette(settings.theme, settings.colors);
+  root.dataset.theme = base;
+  for (const name of applied) if (!(name in vars)) root.style.removeProperty(name);
+  for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
+  applied = Object.keys(vars);
+  root.toggleAttribute('data-photo', settings.photo.file !== null);
+  root.style.setProperty('--photo-opacity', String(settings.photo.opacity));
+  root.style.setProperty('--photo-blur', `${settings.photo.blur}px`);
+  root.style.setProperty('--panel-alpha', `${Math.round(settings.photo.panelOpacity * 100)}%`);
   root.style.setProperty('--ui-zoom', String(settings.uiScale));
 }

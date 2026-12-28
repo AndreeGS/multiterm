@@ -16,6 +16,8 @@ import {
 } from './panel.js';
 
 export interface TaskCallbacks extends LinkCallbacks {
+  /** O titulo mudou (as abas o mostram). */
+  onRenamed(id: string): void;
   onFocus(id: string): void;
   onMaximize(id: string): void;
   onClose(id: string): void;
@@ -109,6 +111,7 @@ export class TaskPane implements Panel {
     this.queueBtn = button('⏵⏵', '', () => void this.toggleQueue());
     this.queueBtn.classList.add('queue-btn');
     this.maximizeBtn = button('⤢', 'Maximizar / restaurar', () => this.callbacks.onMaximize(this.id));
+    this.maximizeBtn.classList.add('maximize-btn');
     actions.append(
       this.queueBtn,
       this.clearBtn,
@@ -179,11 +182,17 @@ export class TaskPane implements Panel {
     // A lista rola sozinha dentro do painel.
   }
 
+  /** Titulo, ou o texto que o cabecalho mostra sem ele. */
+  get name(): string {
+    return this.nameEl.textContent ?? '';
+  }
+
   rename(): void {
     beginRename(this.nameEl, this.list.title, (name) => {
       this.list = { ...this.list, title: name.trim() };
       this.api.updateTaskList(this.id, { title: name });
       this.render();
+      this.callbacks.onRenamed(this.id);
     }, () => this.focus());
   }
 

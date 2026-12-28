@@ -19,6 +19,8 @@ export interface NoteCallbacks extends LinkCallbacks {
   onClose(id: string): void;
   /** Manda texto ao terminal vinculado; `pick` (ou sem vinculo) pergunta qual. */
   onSend(sourceId: string, text: string, pick: boolean): void;
+  /** O titulo mudou (as abas o mostram). */
+  onRenamed(id: string): void;
 }
 
 /**
@@ -65,6 +67,7 @@ export class NotePane implements Panel {
 
     const actions = el('div', 'pane-actions');
     this.maximizeBtn = button('⤢', 'Maximizar / restaurar', () => this.callbacks.onMaximize(this.id));
+    this.maximizeBtn.classList.add('maximize-btn');
     const sendBtn = button('▶', '', () => this.sendCurrent(false));
     sendBtn.title = 'Enviar a selecao (ou a linha do cursor) ao terminal vinculado — Ctrl+Enter\n' +
       'Shift+clique ou Ctrl+Shift+Enter: escolher outro terminal (e vincular a ele)';
@@ -123,11 +126,17 @@ export class NotePane implements Panel {
     // textarea se ajusta sozinho ao painel.
   }
 
+  /** Titulo, ou o texto que o cabecalho mostra sem ele. */
+  get name(): string {
+    return this.nameEl.textContent ?? '';
+  }
+
   rename(): void {
     beginRename(this.nameEl, this.note.title, (name) => {
       this.note = { ...this.note, title: name.trim() };
       this.api.updateNote(this.id, { title: name });
       this.render();
+      this.callbacks.onRenamed(this.id);
     }, () => this.focus());
   }
 

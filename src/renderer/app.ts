@@ -1,20 +1,26 @@
+import type { Doc } from '../domain/docs/doc.js';
 import type { Note } from '../domain/notes/note.js';
 import type { TaskList } from '../domain/tasks/task-list.js';
+import { formatAge } from '../domain/terminal/shell-integration.js';
+import { runningSubagents } from '../domain/terminal/subagents.js';
 import type { TerminalSnapshot, TerminalSpec } from '../domain/terminal/types.js';
 import type { TerminalTemplate } from '../domain/workspace/template.js';
 import type { WorktreeInfo } from '../domain/git/worktree.js';
 import { MAX_WORKSPACES, type Workspace, type WorkspaceSummary } from '../domain/workspace/workspace.js';
 import type { UsageSummary, UsageTotals } from '../domain/usage/types.js';
-import { capacity, isGridLayout, layoutFor, type CanvasRect, type LayoutId } from '../domain/workspace/layout.js';
+import { capacity, isGridLayout, layoutFor, TABS_LAYOUT, type CanvasRect, type LayoutId } from '../domain/workspace/layout.js';
 import type { SavedTerminal } from '../domain/workspace/config.js';
+import { emptyPaneTabs, moveTab, sortBySaved, splitOf, splitTabs, unsplit, type PaneTabs, type Split } from '../domain/workspace/pane-tabs.js';
 import { defaultSettings, type Settings } from '../domain/workspace/settings.js';
 import type { MultiTermApi, RecoveredFileNotice } from '../shared/contract.js';
 import { CanvasBoard } from './components/canvas.js';
 import { LinkLayer, type LinkPair } from './components/link-layer.js';
-import { paneColorVar } from './components/color-menu.js';
+import { openColorMenu, paneColorVar } from './components/color-menu.js';
+import { openContextMenu } from './components/context-menu.js';
 import { openPalette, type PaletteItem } from './components/command-palette.js';
 import { TerminalGrid } from './components/grid.js';
 import { openNewTerminalDialog } from './components/new-terminal-dialog.js';
+import { DocPane } from './components/doc-pane.js';
 import { NotePane } from './components/note-pane.js';
 import { openSettingsDialog } from './components/settings-dialog.js';
 import { openAlert, openConfirm } from './components/dialogs.js';
@@ -25,7 +31,10 @@ import type { Board, LinkLabel, Panel } from './components/panel.js';
 import { TaskPane } from './components/task-pane.js';
 import { dotStatus, stateLabel, terminalPlace, TerminalPane } from './components/terminal-pane.js';
 import { AgentsPanel } from './components/agents-panel.js';
+import { WorkspaceSidebar } from './components/workspace-sidebar.js';
 import { Toolbar } from './components/toolbar.js';
+import { TabBar } from './components/tab-bar.js';
+import { UsageView } from './components/usage-view.js';
 import { setHomeDir, shortenPath } from './paths.js';
 import { matchShortcut, type Shortcut } from './shortcuts.js';
 import { applyDocumentSettings } from './theme.js';
@@ -36,8 +45,12 @@ import { applyDocumentSettings } from './theme.js';
  */
 export class App {
   private readonly panes = new Map<string, Panel>();
-  /** Todos os paineis, de todos os workspaces, na ordem de criacao. */
-  private readonly order: string[] = [];
+  /** Todos os paineis, de todos os workspaces, na ordem das abas (de criacao, ate voce arrastar). */
+  private order: string[] = [];
+  /** Abas divididas: pares lado a lado. */
+  private splits: readonly Split[] = [];
+  /** Ordem e divisoes salvas; tambem lembram dos terminais ainda nao restaurados. */
+  private savedTabs: PaneTabs = emptyPaneTabs();
   private workspaces: WorkspaceSummary[] = [];
   private activeWorkspace = '';
   private readonly toolbar: Toolbar;
@@ -59,12 +72,23 @@ export class App {
   /** Listas com a fila ligada -> terminal que ainda tem um proximo prompt delas. */
   private readonly queues = new Map<string, string>();
   private dialogOpen = false;
+  /** Documentos abertos pelo agente que voce ainda nao olhou. */
+  private readonly freshDocs = new Set<string>();
+  /** Foto de fundo, atras de tudo; `file` e a que esta carregada nela. */
+  private readonly photo = { element: document.createElement('img'), file: null as string | null };
   private settings: Settings = defaultSettings();
   private readonly agentsPanel: AgentsPanel;
+  private readonly sidebar: WorkspaceSidebar;
+  private readonly tabs: TabBar;
+  private readonly usageView: UsageView;
+  /** Ultimo painel em foco de cada workspace: voltar a ele volta a mesma aba. */
+  private readonly lastFocused = new Map<string, string>();
   /** O app foi instalado por pacote e sabe se atualizar. */
   private canUpdate = false;
-  /** Redesenho do painel de agentes agendado para o proximo frame. */
-  private agentsFrame = 0;
+  /** Redesenho da barra lateral e do painel de agentes agendado para o proximo frame. */
+  private overviewsFrame = 0;
+  /** O tempo dos subagentes rodando anda na barra lateral a cada segundo. */
+  private subagentClock: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -81,12 +105,25 @@ export class App {
       update: (id, patch) => this.api.updateFrame(id, patch),
       remove: (id) => void this.api.deleteFrame(id),
     });
+    this.usageView = new UsageView(() => this.api.refreshUsage());
+    this.tabs = new TabBar({
+      onGo: (id) => this.goTo(id),
+      onClose: (id) => void this.closePane(id),
+      onRename: (id) => {
+        this.goTo(id);
+        this.panes.get(id)?.rename();
+      },
+      onMove: (id, beforeId) => this.arrangeTabs(moveTab(this.arrangement, id, beforeId)),
+      onMenu: (id, x, y) => this.openTabMenu(id, x, y),
+    });
     this.toolbar = new Toolbar({
       onNewTerminal: () => void this.promptNewTerminal(),
       onTemplates: () => void this.openTemplates(),
       onWorkspaces: () => void this.openWorkspaces(),
+      onWorkspaceColor: (anchor) => void this.pickWorkspaceColor(this.activeWorkspace, anchor),
       onNewNote: () => void this.createNote(),
       onNewTaskList: () => void this.createTaskList(),
+      onOpenDoc: () => void this.pickDoc(this.focusedId),
       onLayout: (next) => this.setLayout(next),
       onPage: (delta) => this.changePage(delta),
       onNextAttention: () => this.goToNextAttention(),
@@ -94,12 +131,27 @@ export class App {
       onDiscardSession: () => void this.discardSession(),
       onSettings: () => void this.openSettings(),
       onToggleAgents: () => this.toggleAgentsPanel(),
+      onToggleSidebar: () => this.toggleSidebar(),
       onInstallUpdate: () => this.api.installUpdate(),
-    }, api);
+    }, this.tabs);
     this.agentsPanel = new AgentsPanel({
       onGo: (id) => this.goTo(id),
       onAnswer: (id, askId, answer) => this.api.answerPermission(id, askId, answer),
       onClose: () => this.toggleAgentsPanel(false),
+    });
+    this.sidebar = new WorkspaceSidebar({
+      onSwitch: (id) => void this.switchWorkspace(id),
+      onCollapse: (id, collapsed) => this.setWorkspaceCollapsed(id, collapsed),
+      onNewTerminal: (id) => void this.newTerminalIn(id),
+      onColor: (id, anchor) => void this.pickWorkspaceColor(id, anchor),
+      onManage: () => void this.openWorkspaces(),
+      onGo: (id) => this.goTo(id),
+      onMove: (id) => {
+        const pane = this.panes.get(id);
+        if (pane) void this.movePane(pane);
+      },
+      onCloseTerminal: (id) => void this.closePane(id),
+      onClose: () => this.toggleSidebar(false),
     });
 
     this.grid = new TerminalGrid(
@@ -118,8 +170,12 @@ export class App {
     this.links = new LinkLayer(wrap, () => this.linkPairs());
     wrap.append(this.emptyState, this.grid.element, this.canvas.element, this.links.element);
 
-    this.root.append(this.toolbar.element, wrap, this.agentsPanel.element);
+    this.root.append(this.toolbar.element, this.sidebar.element, wrap, this.agentsPanel.element);
     this.toolbar.setLayout(layout);
+    this.photo.element.className = 'app-photo';
+    this.photo.element.alt = '';
+    this.photo.element.hidden = true;
+    document.body.prepend(this.photo.element);
 
     this.bindGlobalEvents();
   }
@@ -133,9 +189,12 @@ export class App {
     const state = await this.api.bootstrap();
     this.settings = state.settings;
     applyDocumentSettings(this.settings);
+    void this.showPhoto();
     this.links.setEnabled(this.settings.showLinks);
     this.agentsPanel.setOpen(this.settings.agentsPanel);
     this.toolbar.setAgentsPanel(this.settings.agentsPanel);
+    this.sidebar.setOpen(this.settings.sidebar);
+    this.toolbar.setSidebar(this.settings.sidebar);
     this.toolbar.setUpdate(state.pendingUpdate);
     this.canUpdate = state.canUpdate;
     this.recentDirs = state.recentDirs;
@@ -151,10 +210,13 @@ export class App {
     this.canvas.setWorkspace(state.activeWorkspace, state.canvasView);
     for (const note of state.notes) this.addNote(note);
     for (const list of state.taskLists) this.addTaskList(list);
+    for (const doc of state.docs) this.addDoc(doc);
     for (const snapshot of state.terminals) {
       this.addTerminal(snapshot, state.terminalRects[snapshot.id] ?? null);
       this.trackAttention(snapshot);
     }
+    this.savedTabs = state.paneTabs;
+    this.applySavedTabs();
     this.setPendingSession(state.pendingSession);
     void this.api.getUsage().then((summary) => this.applyUsageSummary(summary));
     // Vinculo para um terminal que nao existe mais (nem aberto, nem na sessao
@@ -191,15 +253,16 @@ export class App {
     const { terminals, terminalRects } = await this.api.restoreSession();
     if (terminals.length === 0) return;
     for (const snapshot of terminals) this.addTerminal(snapshot, terminalRects[snapshot.id] ?? null);
+    this.applySavedTabs();
     // Os terminais voltam com o mesmo id: os vinculos de notas e listas reacendem.
     this.refreshLinks();
     const needed = layoutFor(this.visibleIds().length);
-    if (isGridLayout(this.layout) && capacity(needed) > capacity(this.layout)) this.setLayout(needed);
+    if (this.layout !== TABS_LAYOUT && isGridLayout(this.layout) && capacity(needed) > capacity(this.layout)) this.setLayout(needed);
     this.sync();
     this.refreshWorkspaceUi();
     // Pode ter voltado terminal de outro workspace: o foco vai para um deste.
-    const first = terminals.find((snapshot) => snapshot.workspaceId === this.activeWorkspace);
-    if (first) this.focus(first.id);
+    const restored = new Set(terminals.map((snapshot) => snapshot.id));
+    this.goTo(this.visibleIds().find((id) => restored.has(id)));
   }
 
   private async discardSession(): Promise<void> {
@@ -233,16 +296,22 @@ export class App {
       for (const source of this.linkSources()) {
         if (source instanceof TaskPane) source.onTerminalState(snapshot.id, snapshot.agent);
       }
-      this.refreshAgents();
+      this.refreshOverviews();
       this.trackAttention(snapshot);
       // A linha do vinculo pinta o estado do terminal (aguardando/pedido).
       this.links.invalidate();
       // O 🔗 das notas e listas mostra o nome do terminal.
       if (renamed) this.refreshLinks();
+      if (moved) this.dropSplit(snapshot.id);
       if (moved) this.sync();
     });
     this.api.onTerminalClose((id) => this.removePane(id));
     this.api.onUsageUpdate((summary) => this.applyUsageSummary(summary));
+    this.api.onDocChanged((id) => {
+      const pane = this.panes.get(id);
+      if (pane instanceof DocPane) void pane.reload();
+    });
+    this.api.onDocWritten((terminalId, path) => void this.showWrittenDoc(terminalId, path));
     this.api.onUpdateReady((version) => this.toolbar.setUpdate(version));
     // Clicou na notificacao do sistema: vai ate o terminal.
     this.api.onFocusTerminal((id) => this.goTo(id));
@@ -279,7 +348,7 @@ export class App {
     setInterval(() => {
       const now = Date.now();
       for (const pane of this.terminalPanes(true)) pane.renderMeta(now);
-      this.refreshAgents();
+      this.refreshOverviews();
     }, 30_000);
   }
 
@@ -288,11 +357,13 @@ export class App {
       case 'new-terminal': return void this.promptNewTerminal();
       case 'new-note': return void this.createNote();
       case 'new-task-list': return void this.createTaskList();
+      case 'open-doc': return void this.pickDoc(this.focusedId);
       case 'settings': return void this.openSettings();
       case 'palette': return void this.openCommandPalette();
       case 'next-attention': return this.goToNextAttention();
       case 'workspaces': return void this.openWorkspaces();
       case 'agents-panel': return this.toggleAgentsPanel();
+      case 'sidebar': return this.toggleSidebar();
       case 'help': return void openAlert('Atalhos de teclado', SHORTCUTS_HELP);
       case 'focus-index': return this.goTo(this.visibleIds()[shortcut.index]);
       case 'focus-step': return this.stepFocus(shortcut.delta);
@@ -301,6 +372,9 @@ export class App {
         return;
       case 'maximize-pane':
         if (this.focusedId) this.toggleMaximize(this.focusedId);
+        return;
+      case 'split-tab':
+        if (this.focusedId) void this.toggleSplit(this.focusedId);
         return;
       case 'rename-pane':
         if (this.focusedId) this.panes.get(this.focusedId)?.rename();
@@ -331,7 +405,7 @@ export class App {
     this.goTo(visible[next]);
   }
 
-  /** Paineis do workspace em uso, na ordem de criacao. */
+  /** Paineis do workspace em uso, na ordem das abas. */
   private visibleIds(): string[] {
     return this.order.filter((id) => this.panes.get(id)?.workspaceId === this.activeWorkspace);
   }
@@ -340,11 +414,121 @@ export class App {
     return this.workspaces.find((w) => w.id === id)?.name ?? '?';
   }
 
+  /** Poe os paineis abertos na ordem salva e refaz as divisoes dos que estao abertos. */
+  private applySavedTabs(): void {
+    this.order = sortBySaved(this.order, this.savedTabs.order);
+    this.splits = this.savedTabs.splits.filter((pair) => pair.every((id) => this.panes.has(id)));
+  }
+
+  private get arrangement(): PaneTabs {
+    return { order: this.order, splits: this.splits };
+  }
+
+  /** Nova ordem ou divisao, por acao do usuario: reflete na tela e salva. */
+  private arrangeTabs({ order, splits }: PaneTabs): void {
+    this.order = [...order];
+    this.splits = splits;
+    this.saveTabs();
+    this.sync();
+  }
+
+  private saveTabs(): void {
+    // Terminais esperando a restauracao guardam o lugar e a divisao deles.
+    const pending = new Set(this.pendingTerminals.map((terminal) => terminal.id));
+    this.savedTabs = {
+      order: [...this.order, ...this.savedTabs.order.filter((id) => pending.has(id) && !this.panes.has(id))],
+      splits: [
+        ...this.splits,
+        ...this.savedTabs.splits.filter((pair) =>
+          pair.some((id) => pending.has(id)) && !pair.some((id) => splitOf(this.splits, id))),
+      ],
+    };
+    this.api.setPaneTabs(this.savedTabs);
+  }
+
+  /** O painel fechou ou foi para outro workspace: o vizinho dele volta a ocupar a aba inteira. */
+  private dropSplit(id: string): void {
+    if (!splitOf(this.splits, id)) return;
+    this.splits = unsplit(this.splits, id);
+    this.saveTabs();
+  }
+
+  /** Divide a aba com outra (pergunta qual, ou abre um terminal novo); ja dividida, desfaz. */
+  private async toggleSplit(id: string): Promise<void> {
+    if (this.dialogOpen || this.layout !== TABS_LAYOUT) return;
+    if (splitOf(this.splits, id)) {
+      this.arrangeTabs({ order: this.order, splits: unsplit(this.splits, id) });
+      this.goTo(id);
+      return;
+    }
+    const pane = this.panes.get(id);
+    if (!pane) return;
+    const items: PaletteItem[] = this.visibleIds().filter((other) => other !== id).map((other) => ({
+      label: paneLabel(this.panes.get(other)!),
+      detail: paneDetail(this.panes.get(other)!),
+      attention: this.attention.has(other),
+      run: () => this.splitWith(id, other),
+    }));
+    items.push({ label: 'Novo terminal…', run: () => void this.splitWithNew(id) });
+    this.dialogOpen = true;
+    let chosen: PaletteItem | null = null;
+    try {
+      chosen = await openPalette(items, `Mostrar o que ao lado de "${paneLabel(pane)}"?`);
+    } finally {
+      this.dialogOpen = false;
+    }
+    if (chosen) chosen.run();
+    else this.goTo(id);
+  }
+
+  private async splitWithNew(id: string): Promise<void> {
+    const before = new Set(this.order);
+    await this.promptNewTerminal();
+    const created = this.order.find((other) => !before.has(other));
+    if (created) this.splitWith(id, created);
+  }
+
+  private splitWith(left: string, right: string): void {
+    if (this.panes.get(left)?.workspaceId !== this.panes.get(right)?.workspaceId) return;
+    this.arrangeTabs(splitTabs(this.arrangement, left, right));
+    this.goTo(right);
+  }
+
+  private openTabMenu(id: string, x: number, y: number): void {
+    const pane = this.panes.get(id);
+    if (!pane) return;
+    const split = splitOf(this.splits, id) !== null;
+    openContextMenu(x, y, [
+      { label: split ? 'Desfazer a divisao' : 'Dividir a aba com…', hint: 'Ctrl+Shift+D', run: () => void this.toggleSplit(id) },
+      { label: 'Renomear', hint: 'F2', disabled: pane instanceof DocPane, run: () => {
+        this.goTo(id);
+        pane.rename();
+      } },
+      ...(pane instanceof TerminalPane ? [{ label: 'Cor…', run: () => {
+        this.goTo(id);
+        void pane.pickColor();
+      } }] : []),
+      { label: 'Mover para outro workspace…', disabled: this.workspaces.length < 2, run: () => void this.movePane(pane) },
+      null,
+      { label: 'Fechar', hint: 'Ctrl+Shift+W', danger: true, run: () => void this.closePane(id) },
+    ]);
+  }
+
+  private async pickWorkspaceColor(id: string, anchor: HTMLElement): Promise<void> {
+    const workspace = this.workspaces.find((w) => w.id === id);
+    const color = workspace && await openColorMenu(anchor, workspace.color, true);
+    if (!color) return;
+    this.workspaces = this.workspaces.map((w) => (w.id === id ? { ...w, color } : w));
+    this.api.setWorkspaceColor(id, color);
+    this.refreshWorkspaceUi();
+  }
+
   /** Nome na barra, e o ponto quando algum terminal de outro workspace aguarda. */
   private refreshWorkspaceUi(): void {
     const elsewhere = [...this.attention].some((id) => this.panes.get(id)?.workspaceId !== this.activeWorkspace);
-    this.toolbar.setWorkspace(this.workspaceName(this.activeWorkspace), elsewhere);
-    this.refreshAgents();
+    const active = this.workspaces.find((w) => w.id === this.activeWorkspace);
+    this.toolbar.setWorkspace(active?.name ?? '?', active?.color ?? 'blue', elsewhere);
+    this.refreshOverviews();
   }
 
   private saveHistories(force: boolean): void {
@@ -358,14 +542,85 @@ export class App {
   private toggleAgentsPanel(open = !this.agentsPanel.open): void {
     if (open === this.settings.agentsPanel && open === this.agentsPanel.open) return;
     this.applySettings({ ...this.settings, agentsPanel: open });
-    this.refreshAgents();
+    this.refreshOverviews();
   }
 
-  /** Redesenha o painel de agentes no proximo frame (varios updates viram um). */
-  private refreshAgents(): void {
-    if (!this.agentsPanel.open || this.agentsFrame) return;
-    this.agentsFrame = requestAnimationFrame(() => {
-      this.agentsFrame = 0;
+  /** Abre/fecha a barra lateral de workspaces (e lembra a escolha). */
+  private toggleSidebar(open = !this.sidebar.open): void {
+    if (open === this.sidebar.open) return;
+    this.applySettings({ ...this.settings, sidebar: open });
+    this.refreshOverviews();
+  }
+
+  private setWorkspaceCollapsed(id: string, collapsed: boolean): void {
+    // Aproveita para esquecer os workspaces que ja foram apagados.
+    const others = this.settings.collapsedWorkspaces.filter((other) =>
+      other !== id && this.workspaces.some((workspace) => workspace.id === other));
+    // Nao e aparencia: salva sem passar pelo applySettings, que refaria todos os paineis.
+    this.settings = { ...this.settings, collapsedWorkspaces: collapsed ? [...others, id] : others };
+    this.api.setSettings(this.settings);
+    this.refreshOverviews();
+  }
+
+  /** Terminal novo nasce no workspace em uso: troca para o pedido antes. */
+  private async newTerminalIn(workspaceId: string): Promise<void> {
+    if (workspaceId !== this.activeWorkspace) await this.switchWorkspace(workspaceId);
+    await this.promptNewTerminal();
+  }
+
+  private renderTabs(): void {
+    const shown = new Set(this.board.visiblePanes().map((pane) => pane.id));
+    this.tabs.render(this.visibleIds().map((id) => {
+      const pane = this.panes.get(id)!;
+      const terminal = pane instanceof TerminalPane ? pane.info : null;
+      return {
+        id,
+        label: paneLabel(pane),
+        detail: terminal ? [stateLabel(terminal), terminalPlace(terminal)].join('\n') : paneDetail(pane),
+        mark: terminal ? { status: dotStatus(terminal) } : { glyph: paneGlyph(pane) },
+        color: terminal?.color ?? null,
+        active: shown.has(id),
+        focused: id === this.focusedId,
+        split: splitSide(splitOf(this.splits, id), id),
+        attention: this.attention.has(id),
+        fresh: this.freshDocs.has(id),
+      };
+    }));
+  }
+
+  private renderSidebar(): void {
+    const terminals = this.terminalPanes(true);
+    if (!this.subagentClock && terminals.some((pane) => runningSubagents(pane.info.subagents) > 0)) {
+      this.subagentClock = setTimeout(() => {
+        this.subagentClock = null;
+        this.refreshOverviews();
+      }, 1000);
+    }
+    this.sidebar.render(this.workspaces.map((workspace) => ({
+      id: workspace.id,
+      name: workspace.name,
+      color: workspace.color,
+      active: workspace.id === this.activeWorkspace,
+      collapsed: this.settings.collapsedWorkspaces.includes(workspace.id),
+      terminals: terminals.filter((pane) => pane.workspaceId === workspace.id).map((pane) => ({
+        info: pane.info,
+        focused: pane.id === this.focusedId,
+        dotStatus: dotStatus(pane.info),
+        stateLabel: stateLabel(pane.info),
+        place: terminalPlace(pane.info),
+      })),
+    })));
+  }
+
+  /** Redesenha a barra lateral e o painel de agentes no proximo frame (varios updates viram um). */
+  private refreshOverviews(): void {
+    const tabs = this.layout === TABS_LAYOUT;
+    if ((!tabs && !this.agentsPanel.open && !this.sidebar.open) || this.overviewsFrame) return;
+    this.overviewsFrame = requestAnimationFrame(() => {
+      this.overviewsFrame = 0;
+      if (this.layout === TABS_LAYOUT) this.renderTabs();
+      if (this.sidebar.open) this.renderSidebar();
+      if (!this.agentsPanel.open) return;
       this.agentsPanel.render(this.terminalPanes(true).map((pane) => ({
         info: pane.info,
         workspace: pane.workspaceId === this.activeWorkspace ? null : this.workspaceName(pane.workspaceId),
@@ -384,7 +639,8 @@ export class App {
   private async switchWorkspace(id: string, focusId?: string): Promise<void> {
     this.canvas.flushView();
     if (id !== this.activeWorkspace) this.applyWorkspace(await this.api.switchWorkspace(id));
-    const target = focusId ?? (this.focusedId && this.visibleIds().includes(this.focusedId) ? this.focusedId : this.visibleIds()[0]);
+    const ids = this.visibleIds();
+    const target = focusId ?? [this.focusedId, this.lastFocused.get(id)].find((last) => last && ids.includes(last)) ?? ids[0];
     if (target) this.goTo(target);
   }
 
@@ -450,7 +706,7 @@ export class App {
       await openAlert('Limite de workspaces atingido', 'Apague um workspace antes de criar outro.');
       return;
     }
-    this.workspaces = [...this.workspaces, { id: workspace.id, name: workspace.name }];
+    this.workspaces = [...this.workspaces, { id: workspace.id, name: workspace.name, color: workspace.color }];
     await this.switchWorkspace(workspace.id);
   }
 
@@ -493,7 +749,7 @@ export class App {
         label: workspace.name,
         run: () => {
           if (pane instanceof TerminalPane) void this.api.moveTerminalToWorkspace(pane.id, workspace.id);
-          else if (pane instanceof NotePane || pane instanceof TaskPane) pane.moveToWorkspace(workspace.id);
+          else if (pane instanceof NotePane || pane instanceof TaskPane || pane instanceof DocPane) pane.moveToWorkspace(workspace.id);
         },
       })), `Mover "${paneLabel(pane)}" para qual workspace?`);
     } finally {
@@ -502,7 +758,10 @@ export class App {
     if (!chosen) return;
     chosen.run();
     // O terminal sai quando o update chegar; nota e lista ja mudaram aqui.
-    if (!(pane instanceof TerminalPane)) this.sync();
+    if (!(pane instanceof TerminalPane)) {
+      this.dropSplit(pane.id);
+      this.sync();
+    }
   }
 
   private async openCommandPalette(): Promise<void> {
@@ -535,6 +794,7 @@ export class App {
       { label: 'Novo terminal', hint: 'Ctrl+Shift+T', run: () => void this.promptNewTerminal() },
       { label: 'Nova nota', hint: 'Ctrl+Shift+N', run: () => void this.createNote() },
       { label: 'Nova lista de tarefas', hint: 'Ctrl+Shift+L', run: () => void this.createTaskList() },
+      { label: 'Abrir documento (.md) do projeto…', hint: 'Ctrl+Shift+E', run: () => void this.pickDoc(focused) },
     );
     if (this.attention.size > 0) {
       items.push({ label: 'Proximo terminal aguardando', hint: 'Ctrl+Shift+A', attention: true, run: () => this.goToNextAttention() });
@@ -542,6 +802,11 @@ export class App {
     if (focused) {
       items.push(
         { label: 'Maximizar / restaurar painel em foco', hint: 'Ctrl+Shift+M', run: () => this.toggleMaximize(focused) },
+        ...(this.layout === TABS_LAYOUT ? [{
+          label: splitOf(this.splits, focused) ? 'Desfazer a divisao da aba' : 'Dividir a aba com outro painel…',
+          hint: 'Ctrl+Shift+D',
+          run: () => void this.toggleSplit(focused),
+        }] : []),
         { label: 'Fechar painel em foco', hint: 'Ctrl+Shift+W', run: () => void this.closePane(focused) },
       );
     }
@@ -567,6 +832,11 @@ export class App {
       label: this.agentsPanel.open ? 'Fechar o painel de agentes' : 'Abrir o painel de agentes',
       hint: 'Ctrl+Shift+G',
       run: () => this.toggleAgentsPanel(),
+    });
+    items.push({
+      label: this.sidebar.open ? 'Fechar a barra lateral' : 'Abrir a barra lateral',
+      hint: 'Ctrl+Shift+B',
+      run: () => this.toggleSidebar(),
     });
     if (focusedPane instanceof TerminalPane) {
       items.push({ label: `Buscar em "${focusedPane.name}"`, hint: 'Ctrl+Shift+F', run: () => focusedPane.openSearch() });
@@ -594,6 +864,7 @@ export class App {
     for (const layout of LAYOUT_NAMES) {
       items.push({ label: `Layout: ${layout.name}`, run: () => this.setLayout(layout.id) });
     }
+    items.push({ label: 'Consumo de tokens do Claude', run: () => void this.openSettings() });
     items.push({ label: 'Configuracoes', hint: 'Ctrl+,', run: () => void this.openSettings() });
     items.push({ label: 'Atalhos de teclado', hint: 'F1', run: () => void openAlert('Atalhos de teclado', SHORTCUTS_HELP) });
 
@@ -804,7 +1075,7 @@ export class App {
    */
   private isTypingInTerminal(event: KeyboardEvent): boolean {
     const target = event.target as HTMLElement | null;
-    return Boolean(target?.closest('.pane-body:not(.note-body):not(.tasks-body)'));
+    return Boolean(target?.closest('.pane-body:not(.note-body):not(.tasks-body):not(.doc-body)'));
   }
 
   private async promptNewTerminal(initial?: TerminalTemplate): Promise<void> {
@@ -914,7 +1185,11 @@ export class App {
     if (this.dialogOpen) return;
     this.dialogOpen = true;
     try {
-      await openSettingsDialog(this.settings, (settings) => this.applySettings(settings), this.canUpdate);
+      await openSettingsDialog(this.settings, (settings) => this.applySettings(settings), {
+        canUpdate: this.canUpdate,
+        usage: this.usageView.element,
+        pickPhoto: () => this.pickPhoto(),
+      });
     } finally {
       this.dialogOpen = false;
       if (this.focusedId) this.panes.get(this.focusedId)?.focus();
@@ -924,10 +1199,16 @@ export class App {
   private applySettings(settings: Settings): void {
     this.settings = settings;
     applyDocumentSettings(settings);
+    void this.showPhoto();
     if (this.agentsPanel.open !== settings.agentsPanel) {
       this.agentsPanel.setOpen(settings.agentsPanel);
       this.toolbar.setAgentsPanel(settings.agentsPanel);
       // A area dos paineis mudou de largura: as linhas de vinculo se reposicionam.
+      this.links.kick();
+    }
+    if (this.sidebar.open !== settings.sidebar) {
+      this.sidebar.setOpen(settings.sidebar);
+      this.toolbar.setSidebar(settings.sidebar);
       this.links.kick();
     }
     // Cabecalhos mudam de altura com a escala; o ResizeObserver de cada terminal refaz o fit.
@@ -948,6 +1229,96 @@ export class App {
     this.showNew(list.id);
   }
 
+  private addDoc(doc: Doc): void {
+    this.addPane(new DocPane(doc, this.api, this.paneCallbacks(), this.settings));
+  }
+
+  /** Abre um `.md` e vai ate ele; `fromId` = terminal ou documento de onde veio o caminho. */
+  private async openDoc(path: string, fromId: string | null): Promise<void> {
+    let doc: Doc;
+    try {
+      doc = await this.api.openDoc(path, fromId);
+    } catch (error) {
+      await openAlert('Nao foi possivel abrir o documento', ipcErrorMessage(error));
+      return;
+    }
+    if (this.panes.has(doc.id)) return this.goTo(doc.id);
+    this.addDoc(doc);
+    this.placeAfter(doc.id, fromId);
+    this.showNew(doc.id);
+  }
+
+  /** O agente criou um `.md`: entra numa aba ao lado do terminal dele, sem tirar voce de onde esta. */
+  private async showWrittenDoc(terminalId: string, path: string): Promise<void> {
+    const doc = await this.api.openDoc(path, terminalId).catch(() => null);
+    if (!doc || this.panes.has(doc.id)) return;
+    this.addDoc(doc);
+    this.placeAfter(doc.id, terminalId);
+    this.freshDocs.add(doc.id);
+    this.saveTabs();
+    if (doc.workspaceId === this.activeWorkspace) this.sync();
+  }
+
+  /** Poe a aba logo depois da de `anchorId` (e do par dela, se dividida). */
+  private placeAfter(id: string, anchorId: string | null): void {
+    const pair = anchorId ? splitOf(this.splits, anchorId)?.[1] ?? anchorId : null;
+    const at = pair ? this.order.indexOf(pair) : -1;
+    const next = at < 0 ? undefined : this.order[at + 1];
+    if (next && next !== id) this.order = [...moveTab(this.arrangement, id, next).order];
+  }
+
+  /** Lista os `.md` do projeto do painel em foco. */
+  private async pickDoc(fromId: string | null): Promise<void> {
+    if (this.dialogOpen) return;
+    this.dialogOpen = true;
+    let chosen: PaletteItem | null = null;
+    let empty: string | null = null;
+    try {
+      const { root, files } = await this.api.listDocs(fromId);
+      if (files.length === 0) empty = root;
+      else {
+        const now = Date.now();
+        chosen = await openPalette(files.map((file) => ({
+          label: file.relative,
+          detail: formatAge(now - file.modifiedAt),
+          run: () => void this.openDoc(file.path, fromId),
+        })), `Abrir qual documento de ${shortenPath(root)}?`);
+      }
+    } finally {
+      this.dialogOpen = false;
+    }
+    if (empty) await openAlert('Nenhum documento encontrado', `Nao ha arquivos .md em ${empty}.`);
+    if (chosen) chosen.run();
+    else if (this.focusedId) this.panes.get(this.focusedId)?.focus();
+  }
+
+  /** Escolhe a foto de fundo; `null` se cancelou ou nao deu. */
+  private async pickPhoto(): Promise<string | null> {
+    try {
+      const photo = await this.api.pickPhoto();
+      if (!photo) return null;
+      this.photo.element.src = photo.url;
+      this.photo.file = photo.file;
+      return photo.file;
+    } catch (error) {
+      await openAlert('Nao foi possivel usar esta imagem', ipcErrorMessage(error));
+      return null;
+    }
+  }
+
+  private async showPhoto(): Promise<void> {
+    const { file } = this.settings.photo;
+    const { element } = this.photo;
+    element.hidden = file === null;
+    if (!file || file === this.photo.file) return;
+    this.photo.file = file;
+    const url = await this.api.photoUrl(file);
+    if (this.photo.file !== file) return;
+    // A copia sumiu do disco: volta a ficar sem foto, com os paineis opacos.
+    if (url) element.src = url;
+    else this.applySettings({ ...this.settings, photo: { ...this.settings.photo, file: null } });
+  }
+
   /** Exibe um painel recem-criado e da foco a ele. */
   private showNew(id: string): void {
     // Nasceu fora do workspace em uso (nao deveria): vai ate ele em vez de sumir.
@@ -958,7 +1329,8 @@ export class App {
     }
     // Cresce a grade automaticamente ate caber, sem passar do escolhido.
     const needed = layoutFor(this.visibleIds().length);
-    if (isGridLayout(this.layout) && capacity(needed) > capacity(this.layout)) this.setLayout(needed);
+    if (this.layout !== TABS_LAYOUT && isGridLayout(this.layout) && capacity(needed) > capacity(this.layout)) this.setLayout(needed);
+    this.saveTabs();
     this.sync();
     this.board.revealPane(id);
     this.focus(id);
@@ -986,6 +1358,11 @@ export class App {
         danger: true,
       })) return;
       await this.api.deleteTaskList(id);
+      this.removePane(id);
+      return;
+    }
+    if (pane instanceof DocPane) {
+      await this.api.closeDoc(id);
       this.removePane(id);
       return;
     }
@@ -1071,7 +1448,7 @@ export class App {
   }
 
   private goToNextAttention(): void {
-    // Percorre na ordem de criacao, comecando depois do terminal em foco.
+    // Percorre na ordem das abas, comecando depois do terminal em foco.
     const start = this.focusedId ? this.order.indexOf(this.focusedId) + 1 : 0;
     for (let i = 0; i < this.order.length; i += 1) {
       const id = this.order[(start + i) % this.order.length]!;
@@ -1114,10 +1491,10 @@ export class App {
   }
 
   private applyUsageSummary(summary: UsageSummary): void {
-    this.toolbar.setUsage(summary);
+    this.usageView.render(summary);
     this.usageBySession = summary.bySession;
     for (const pane of this.terminalPanes(true)) this.applyUsage(pane);
-    this.refreshAgents();
+    this.refreshOverviews();
   }
 
   private applyUsage(pane: TerminalPane): void {
@@ -1151,14 +1528,18 @@ export class App {
       },
       onQueueChange: (listId: string, terminalId: string | null, hasNext: boolean) =>
         this.setQueue(listId, terminalId, hasNext),
+      onRenamed: () => this.refreshOverviews(),
       onOpenEditor: (id: string) => void this.openInEditor(id),
       onDuplicate: (id: string) => void this.duplicateTerminal(id),
+      onOpenDoc: (fromId: string, path: string) => void this.openDoc(path, fromId),
+      onPickDoc: (fromId: string) => void this.pickDoc(fromId),
     };
   }
 
   private addPane(pane: Panel): void {
     this.panes.set(pane.id, pane);
     this.order.push(pane.id);
+    this.refreshOverviews();
   }
 
   private removePane(id: string): void {
@@ -1172,6 +1553,7 @@ export class App {
       if (index >= 0) neighbor = ids[index + 1] ?? ids[index - 1];
     }
     this.panes.delete(id);
+    this.freshDocs.delete(id);
     this.attention.delete(id);
     this.toolbar.setAttention(this.attention.size);
     this.updatePaging();
@@ -1179,8 +1561,9 @@ export class App {
     // splice(-1, 1) removeria o ultimo item; so mexe se o id realmente estiver la.
     if (position >= 0) this.order.splice(position, 1);
     pane.dispose();
+    this.dropSplit(id);
     if (this.focusedId === id) this.focusedId = null;
-    this.refreshAgents();
+    this.refreshOverviews();
     // Terminal fechado de vez: quem estava vinculado a ele fica sem vinculo.
     if (pane instanceof TerminalPane) {
       for (const source of this.linkSources()) if (source.terminalId === id) source.setLink(null);
@@ -1221,12 +1604,16 @@ export class App {
   }
 
   private focus(id: string): void {
+    if (this.freshDocs.delete(id)) this.refreshOverviews();
     if (this.focusedId === id) {
       this.panes.get(id)?.focus();
       this.acknowledge(id);
       return;
     }
     this.focusedId = id;
+    const workspaceId = this.panes.get(id)?.workspaceId;
+    if (workspaceId) this.lastFocused.set(workspaceId, id);
+    this.refreshOverviews();
     // Focar pode trazer o painel para a frente ou mover a vista ate ele.
     this.links.kick();
     for (const [paneId, pane] of this.panes) pane.setFocused(paneId === id);
@@ -1240,6 +1627,7 @@ export class App {
   }
 
   private updatePaging(): void {
+    this.refreshOverviews();
     const page = this.board.currentPage;
     const waiting = new Set<number>();
     if (this.board === this.grid) {
@@ -1258,7 +1646,9 @@ export class App {
     // A area livre fica visivel mesmo vazia: o fundo e onde se trabalha.
     this.grid.element.hidden = !hasPanes || this.board !== this.grid;
     this.canvas.element.hidden = this.board !== this.canvas;
-    this.board.setPanes(visible.map((id) => this.panes.get(id)!));
+    const panes = visible.map((id) => this.panes.get(id)!);
+    if (this.board === this.grid) this.grid.setPanes(panes, this.splits);
+    else this.board.setPanes(panes);
     // Paineis entraram, sairam ou mudaram de lugar (a vista pode ainda assentar).
     this.links.kick();
     visible.forEach((id, index) => {
@@ -1271,8 +1661,13 @@ export class App {
   }
 }
 
+function splitSide(pair: Split | null, id: string): 'left' | 'right' | null {
+  if (!pair) return null;
+  return pair[0] === id ? 'left' : 'right';
+}
+
 const LAYOUT_NAMES: Array<{ id: LayoutId; name: string }> = [
-  { id: '1', name: '1 painel' },
+  { id: '1', name: 'abas' },
   { id: '2', name: '2 lado a lado' },
   { id: '3', name: '3 paineis' },
   { id: '4', name: 'grade 2x2' },
@@ -1281,9 +1676,14 @@ const LAYOUT_NAMES: Array<{ id: LayoutId; name: string }> = [
   { id: 'free', name: 'area livre' },
 ];
 
+function paneGlyph(pane: Panel): string {
+  if (pane instanceof DocPane) return '¶';
+  return pane instanceof NotePane ? '✎' : '☑';
+}
+
 function paneLabel(pane: Panel): string {
-  if (pane instanceof TerminalPane) return pane.name;
-  return pane.header.querySelector('.pane-name')?.textContent || 'painel';
+  const named = pane instanceof TerminalPane || pane instanceof NotePane || pane instanceof TaskPane || pane instanceof DocPane;
+  return (named && pane.name) || 'painel';
 }
 
 /** O Electron embrulha o erro do main: "Error invoking remote method 'x': Error: <mensagem>". */
@@ -1296,13 +1696,17 @@ const SHORTCUTS_HELP = [
   'Ctrl+Shift+T — novo terminal (Ctrl+T fora de um terminal)',
   'Ctrl+Shift+N — nova nota',
   'Ctrl+Shift+L — nova lista de tarefas',
+  'Ctrl+Shift+E — abrir um documento (.md) do projeto',
   'Ctrl+Shift+P — todos os comandos',
   'Ctrl+Shift+O — workspaces',
+  'Ctrl+Shift+B — barra lateral de workspaces e terminais',
   'Ctrl+Shift+A — proximo terminal aguardando',
   'Ctrl+Shift+M — maximizar / restaurar painel',
+  'Ctrl+Shift+D — dividir a aba com outro painel / desfazer',
   'Ctrl+Shift+W — fechar painel',
   'F2 — renomear painel',
   'Alt+1..9 — ir para o painel N',
+  'Ctrl+Tab / Ctrl+Shift+Tab — aba (painel) seguinte / anterior',
   'Ctrl+PgUp / PgDn — painel anterior / seguinte',
   'Ctrl+, — configuracoes',
   '',
@@ -1312,6 +1716,7 @@ const SHORTCUTS_HELP = [
   'Ctrl+Shift+G — painel de agentes',
   'Ctrl+Shift+↑ / ↓ — prompt anterior / seguinte (shell com marcas OSC 133)',
   'Botao direito — menu do terminal',
+  'Clique num caminho .md — abrir o documento ao lado',
   '',
   'Na lista de tarefas:',
   '↑ / ↓ — percorrer · Espaco — concluir · Enter — editar',
@@ -1330,5 +1735,6 @@ function paneDetail(pane: Panel): string {
   }
   if (pane instanceof NotePane) return 'nota';
   if (pane instanceof TaskPane) return 'tarefas';
+  if (pane instanceof DocPane) return `documento · ${shortenPath(pane.path)}`;
   return '';
 }

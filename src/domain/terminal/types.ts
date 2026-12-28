@@ -1,6 +1,7 @@
 import type { WorktreeInfo } from '../git/worktree.js';
 import type { PaneColor } from '../workspace/colors.js';
 import type { AgentState, PermissionAsk } from './agent.js';
+import type { Subagent } from './subagents.js';
 import type { CommandResult } from './shell-integration.js';
 
 /**
@@ -73,6 +74,8 @@ export interface TerminalSnapshot {
    * `null` = nenhum agente com hooks (vale so a heuristica do fluxo de bytes).
    */
   readonly agent: AgentState | null;
+  /** Subagentes abertos pelo Claude deste terminal, na ordem em que comecaram. */
+  readonly subagents: readonly Subagent[];
   /** Programa em foreground alem do shell (`vim`, `npm`...); `null` = so o shell. */
   readonly foreground: string | null;
   /** Ultimo comando terminado (marcas OSC 133 do shell); `null` = nenhum, ou um rodando agora. */
